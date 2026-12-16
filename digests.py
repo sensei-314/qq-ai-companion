@@ -11,6 +11,8 @@ import json
 import os
 import time
 
+from tips import Tips
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 FILE = os.path.join(BASE_DIR, "digests.json")
 MAX_DAYS_KEEP = 60
@@ -36,21 +38,13 @@ def save(d):
 def _summarize(name, day, lines):
     import llm
 
-    system = (
-        "你在帮一个女孩子整理她的记忆。下面是某一天她和一个人的聊天片段。"
-        "请用一两句中文（80-120 字）概括这一天聊了什么。\n"
-        "硬性要求：\n"
-        "1. 只写聊天里**真实出现**的内容（谁说了什么、答应过什么、当时的情绪）；\n"
-        "2. **不许推测、不许编造**——没提到的事一个字都不能写；\n"
-        "3. 抓最具体的事：名字、事件、决定、约定；\n"
-        "4. 不要写「可能」「似乎」「感觉」，不要客套。"
-    )
+    system = Tips.providers.digest_system
     body = "\n".join(lines)
-    prompt = f"日期：{day}\n对象：{name}\n聊天：\n{body[:6000]}"
+    prompt = Tips.providers.digest_prompt.format(day=day, name=name, body=body[:6000])
     r = llm.chat_result(system, [{"role": "user", "text": prompt}], max_tokens=400)
     if r.is_err():
         return ""
-    return str(r.unwrap()).strip()[:300]
+    return str(r.unwrap()).strip()[:600]
 
 
 def build_for_person(qq, name, msgs, min_age_hours=24):
@@ -100,7 +94,16 @@ def for_prompt(qq, days=MAX_DAYS_SHOW):
     rows = sorted(person.items())[-days:]
     out = ["（这些是你跟他更早聊过的、收成摘要的回忆——原文还留着，想细看可以 search_history）"]
     for day, s in rows:
-        out.append(f"- {day}：{s}")
+        text = str(s or "").strip()
+        if "承诺：" in text or "概要：" in text:
+            # 结构化摘要：多行缩进显示
+            out.append(f"- {day}：")
+            for ln in text.splitlines():
+                ln = ln.strip()
+                if ln:
+                    out.append(f"    {ln}")
+        else:
+            out.append(f"- {day}：{text}")
     return "\n".join(out)
 
 

@@ -23,14 +23,19 @@ import actions
 import file_reader
 import memory
 import digests
+import memories
 import mom_chat
 import notes
 import short_notes
+import state
+import feed_seen
+import voice
 import system_events
 import search
 import stickers
 import llm
 import tools
+from tips import Tips
 
 LETTER_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "主人赠言.txt")
 MANUAL_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "操作手册.md")
@@ -184,16 +189,27 @@ REPLY_COOLDOWN = config.REPLY_COOLDOWN_SECONDS
 # 一次只处理一个事件：多人同时发消息时排队，避免并发把上下文搅乱。
 EVENT_QUEUE = queue.Queue()
 GROUP_LAST = {}  # 她最近一次在群里发言的时间（2026-11-15）
-GROUP_ACTIVE_WINDOW = 600  # 她发过言后 10 分钟内算「正在聊」（2026-11-21）
+GROUP_ACTIVE_WINDOW = 300  # 她发过言后 5 分钟内算「正在聊」（2026-11-23 降温）
 GROUP_SCAN_EVERY = 5400  # 冷场时 1.5 小时扫一次群（2026-11-21）
 LAST_SENT_TEXTS = []  # 她最近说过的话（跨会话去重，2026-11-18）
-GROUP_SENT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "group_sent.json")
 GROUP_WATCH = {}  # 群观察定时器（2026-11-15）
 
 
 def enqueue(kind, payload=None):
     EVENT_QUEUE.put({"kind": kind, "payload": payload or {}, "at": time.time()})
     log(f"[queue] +{kind}（队列 {EVENT_QUEUE.qsize()}）")
+
+
+def _gw_sleep_guard(group_id):
+    """群观察定时器：睡觉时不触发（2026-12-01）。"""
+    try:
+        from sleep import sleep_cycle
+
+        if sleep_cycle.sleeping():
+            return
+    except Exception:
+        pass
+    enqueue("group_watch", {"group_id": group_id, "live": False})
 
 
 def think(bot, event):
@@ -214,6 +230,14 @@ def think(bot, event):
     if kind == "sleep_ask":
         return handle_sleep_ask(bot, payload)
     if kind == "group_watch":
+        try:
+            from sleep import sleep_cycle
+
+            if sleep_cycle.sleeping():
+                log("[sleep] 睡眠中，跳过群观察")
+                return None
+        except Exception:
+            pass
         return handle_group_watch_event(bot, payload)
     if kind == "aftertalk":
         return handle_aftertalk_event(bot, payload)
@@ -264,17 +288,11 @@ def schedule_reminder(minutes, note):
     actions.log_action("定时", f"{minutes:g} 分钟后：{note[:60]}")
 
 
-PROACTIVE_LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "proactive.json")
-
-
 def murmur_opportunity(bot, conv):
     """她选择了不回 → 给一次「呢喃」的机会（她可以嘀咕一句，也可以不说）。"""
     try:
-        system = build_system(now_text(), events=EVENTS)
-        prompt = (
-            "（你刚决定不接这句话。有没有什么想自己嘀咕一句的？"
-            "想说就写一句，不想说就回「算了」。）"
-        )
+        system = tool_system()
+        prompt = Tips.events.murmur
         _r = llm.chat_result(system, [{"role": "user", "text": prompt}])
         if _r.is_err():
             return
@@ -316,99 +334,96 @@ def murmur(text, why="空档"):
         pass
 
 
-QZONE_LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "qzone_times.json")
-
-
 def _qzone_load():
-    try:
-        d = json.load(open(QZONE_LOG, encoding="utf-8"))
-        return [t for t in d.get("times") or [] if time.time() - t < 86400]
-    except Exception:
-        return []
+    now = time.time()
+    return [t for t in (state.get("qzone_times") or []) if now - t < 86400]
 
 
-def qzone_allowed(limit=2, window=86400):
-    """24 小时内最多发 limit 条说说（持久化，重启不清，2026-11-15）。"""
-    return len(_qzone_load()) < limit
+def qzone_allowed(limit=3, window=86400):
+    """每天最多发 limit 条说说（自然日，0 点重置；2026-12-05 改）。
+
+    之前是「24 小时滚动窗口」——昨晚发的会占今天的额度，
+    她早上就发不了，还显示「今天发够了」，误导。改成按自然日算。
+    """
+    import time as _t
+
+    today = _t.strftime("%Y-%m-%d")
+    times = []
+    for x in _qzone_load():
+        try:
+            if isinstance(x, (int, float)) and x > 1e11:
+                x = x / 1000
+            d = _t.strftime("%Y-%m-%d", _t.localtime(float(x)))
+            if d == today:
+                times.append(x)
+        except Exception:
+            continue
+    return len(times) < limit
 
 
 def qzone_record():
-    times = _qzone_load() + [time.time()]
-    try:
-        with open(QZONE_LOG, "w", encoding="utf-8") as f:
-            json.dump({"times": times}, f)
-    except Exception:
-        pass
+    def _f(st):
+        now = time.time()
+        st["qzone_times"] = [t for t in (st.get("qzone_times") or []) if now - t < 86400] + [now]
 
-
-COMMENT_LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "comment_times.json")
-
-
-def _comment_load():
-    try:
-        return json.load(open(COMMENT_LOG, encoding="utf-8"))
-    except Exception:
-        return {}
+    state.update(_f)
 
 
 def comment_allowed(tid, cooldown=86400):
     """同一条动态 24h 内最多评论 1 次；不同动态不限（2026-11-15）。"""
-    d = _comment_load()
+    d = state.get("comment_times") or {}
     last = float(d.get(str(tid)) or 0)
     return time.time() - last >= cooldown
 
 
 def comment_record(tid):
-    d = _comment_load()
-    d[str(tid)] = time.time()
-    try:
-        with open(COMMENT_LOG, "w", encoding="utf-8") as f:
-            json.dump(d, f)
-    except Exception:
-        pass
+    def _f(st):
+        d = st.get("comment_times") or {}
+        d[str(tid)] = time.time()
+        st["comment_times"] = d
+
+    state.update(_f)
 
 
-def proactive_allowed(qq, limit=3, cooldown=3600):
-    """同一个人：24h 最多 3 次，且距上次主动至少 1 小时（2026-11-15）。"""
-    try:
-        d = json.load(open(PROACTIVE_LOG, encoding="utf-8")) if os.path.exists(PROACTIVE_LOG) else {}
-    except Exception:
-        d = {}
+def proactive_allowed(qq=None, limit=10, window=5400):
+    """主动找人：1.5 小时内总共最多 10 条（2026-12-12 放宽）。
+
+    之前是「同一个人 24h 最多 3 次 + 1h 冷却」——太严，正常接话都会被拦。
+    现在只看总量：1.5 小时内所有主动找人加起来不超过 10 条，让人觉得烦就收。
+    群聊另有自己的规则（不占这个额度）。
+    """
+    d = state.get("proactive") or {}
     now = time.time()
-    times = [t for t in d.get(str(qq), []) if now - t < 86400]
-    if times and now - max(times) < cooldown:
-        return False  # 刚找过，别追
-    return len(times) < limit
-
-
-def _group_sent_load():
-    try:
-        return json.load(open(GROUP_SENT_FILE, encoding="utf-8"))
-    except Exception:
-        return {}
+    total = 0
+    for times in d.values():
+        try:
+            total += len([t for t in times if now - t < window])
+        except Exception:
+            continue
+    return total < limit
 
 
 def group_speak_allowed(gid, content):
-    """群里同一句话只说一次（持久化，重启不清，2026-11-21）。"""
+    """群里同一句话只说一次（持久化，2026-11-21；2026-11-21 并入 state）。"""
     c = str(content or "").strip()[:60]
     if not c:
         return False
-    d = _group_sent_load()
-    recent = d.get(str(gid)) or []
-    for old in recent:
-        if old == c or (len(c) > 6 and (c in old or old in c) and (old in c or c in old)):
-            return False
-    recent.append(c)
-    d[str(gid)] = recent[-40:]
-    try:
-        with open(GROUP_SENT_FILE, "w", encoding="utf-8") as f:
-            json.dump(d, f, ensure_ascii=False)
-    except Exception:
-        pass
-    return True
+
+    def _f(st):
+        d = st.get("group_sent") or {}
+        recent = d.get(str(gid)) or []
+        for old in recent:
+            if old == c or (len(c) > 6 and (c in old or old in c)):
+                return False
+        recent = (recent + [c])[-40:]
+        d[str(gid)] = recent
+        st["group_sent"] = d
+        return True
+
+    return state.update(_f)
 
 
-def group_allowed(gid, cooldown=20):
+def group_allowed(gid, cooldown=60):
     """同一个群 5 分钟内最多主动说一次（2026-11-15）。"""
     with LOCK:
         last = GROUP_LAST.get(str(gid), 0)
@@ -421,21 +436,65 @@ def group_record(gid):
 
 
 def proactive_record(qq):
-    try:
-        d = json.load(open(PROACTIVE_LOG, encoding="utf-8")) if os.path.exists(PROACTIVE_LOG) else {}
-    except Exception:
-        d = {}
-    now = time.time()
-    d[str(qq)] = [t for t in d.get(str(qq), []) if now - t < 86400] + [now]
-    try:
-        with open(PROACTIVE_LOG, "w", encoding="utf-8") as f:
-            json.dump(d, f, ensure_ascii=False)
-    except Exception:
-        pass
+    def _f(st):
+        d = st.get("proactive") or {}
+        now = time.time()
+        d[str(qq)] = [t for t in d.get(str(qq), []) if now - t < 86400] + [now]
+        st["proactive"] = d
+
+    state.update(_f)
+
+
+def _tool_defs(conv):
+    """群聊场景只给 8 个工具，其他场景全量（2026-11-21 成本控制）。"""
+    if (conv or {}).get("kind") == "group":
+        return tools.TOOLS_GROUP
+    return tools.TOOLS
+
+
+# 她的外观图（2026-11-24 主人要求：每次都让她看到自己，不当占位符）
+PERSONA_IMG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "persona.jpg")
+
+
+def with_persona_image(msgs):
+    """在消息开头插入「你自己的样子」+ 图片（每轮都加，只对模型，不写历史）。"""
+    if any(m.get("_persona") for m in msgs):
+        return msgs
+    if not os.path.exists(PERSONA_IMG):
+        return msgs
+    head = {
+        "role": "user",
+        "images": ["cache:" + PERSONA_IMG],
+        "text": Tips.hints.persona_image,
+        "_persona": True,
+    }
+    return [head] + list(msgs)
+
+
+def _tools_done_text(used_tools):
+    """给语义检查看的「本轮实际调用过的工具/返回」摘要。"""
+    fail_words = ("失败", "没发", "没记", "没写", "没评论上", "太频繁", "拒绝", "错误", "不能", "无法", "没找到")
+    lines = []
+    for t in used_tools or []:
+        name = str(t.get("name") or "")
+        args = t.get("args") or {}
+        result = str(t.get("result") or "")
+        mark = "【未成功】" if any(w in result for w in fail_words) else "【已调用】"
+        if name in ("send_message", "send_group"):
+            who = args.get("qq") or args.get("group_id") or ""
+            body = str(args.get("content") or "")[:80]
+            lines.append(f"{name}(发给 {who}：{body}) → {mark}{result[:80]}")
+        elif name in ("write_note", "write_short_note", "write_promise"):
+            body = args.get("content") or args.get("text") or ""
+            lines.append(f"{name}({str(body)[:80]}) → {mark}{result[:80]}")
+        else:
+            lines.append(f"{name} → {mark}{result[:80]}")
+    return "\n".join(lines) or "（无）"
 
 
 def agent_loop(bot, system, msgs, conv, user_id):
     """带工具的主循环（2026-11-13 大改）：模型可调用工具，最多 3 轮，返回最终文本。"""
+    msgs = with_persona_image(msgs)
     last_sent = list(LAST_SENT.get(conv.get("id")) or [])
     ctx = {
         "bot": bot,
@@ -456,34 +515,55 @@ def agent_loop(bot, system, msgs, conv, user_id):
         "must_reply": bool(conv.get("must_reply")),
     }
     promise_retry = 0
+    used_tools = []
     for _ in range(3):  # 工具最多连用 3 轮（2026-11-19 主人）
-        res = llm.chat_with_tools(system, msgs, tools.TOOLS)
+        res = llm.chat_with_tools(system, msgs, _tool_defs(conv))
         if res.get("error"):
             log(f"[llm] {res['error']}")
             return None
         content = res.get("content") or ""
         calls = res.get("tool_calls") or []
         if not calls:
-            # 承诺检测：嘴上说「我去群里/这就去」但没调工具 → 提醒一次（2026-11-15）
-            if (
-                promise_retry < 1
-                and content
-                and re.search(
-                    r"(我去|这就去|马上就去|去群里|说一句|发一句|去发|去了|那我去了|我这就|马上就去)"
-                    r"|(?<![过去回出])去了"
-                    r"|(记一下|写进本子|记着|记下来|下轮亲手写)",
-                    content,
-                )
-            ):
+            # 承诺/谎报动作检测：先语义判断（压缩 key 小模型），失败退回关键词
+            _need = False
+            _how = ""
+            if promise_retry < 1 and content:
+                _sem = None
+                try:
+                    _sem = llm.check_action(content, _tools_done_text(used_tools))
+                except Exception as e:
+                    log(f"[agent] 语义检查失败：{e}")
+                if _sem is None:
+                    _sem = bool(
+                        re.search(
+                            r"(我去|这就去|马上就去|去群里|说一句|发一句|去发|去了|那我去了|我这就|马上就去)"
+                            r"|(?<![过去回出])去了"
+                            r"|(记一下|写进本子|记着|记下来|记下|记住|记本子上|记本子了|记上|下轮亲手写)"
+                            r"|(我会喊|我会提醒|到点喊|到点提醒|我会跟他说|我会跟她说|我会告诉他|我会告诉她|我会转告|我会带|我会去说|我会去问)"
+                            r"|(我查一下|我查查|我查|查一下|查查|搜一下|搜搜)"
+                            r"|(按了发送|按发送|我发了|发出去|发出去了|甩出去|贴上去|发这张|就这张)"
+                            r"|(我给他带|我给她带|我帮你带|我帮你捎|我给你带|带一句|带句话|带个话|"
+                            r"捎一句|捎个话|带过去|捎过去|转告|转达|"
+                            r"我跟他说|我跟她说|我同他说|我同她说|我去跟他说|我去跟她说|"
+                            r"我帮你说|我帮你问|我去问|我问一下|我问问|我提醒|我催|"
+                            r"我回他|我回她|回他一声|回她一声|回他个话|回她个话|回他一句|回她一句)",
+                            content,
+                        )
+                    )
+                    _how = "regex"
+                else:
+                    _how = "semantic"
+                _need = bool(_sem)
+            if _need:
                 promise_retry += 1
                 msgs.append({"role": "assistant", "text": content})
                 msgs.append(
                     {
                         "role": "user",
-                        "text": "（你刚才说要去做了，那就真的调用工具去做；不想做就直说不想，别只嘴上说。）",
+                        "text": Tips.hints.commitment_retry,
                     }
                 )
-                log("[agent] 承诺检测：话说了没动作，提醒一次")
+                log(f"[agent] 承诺检测({_how})：话说了没动作，提醒一次")
                 continue
             return content or None
         msgs.append({"role": "assistant", "text": content, "tool_calls": calls})
@@ -496,54 +576,136 @@ def agent_loop(bot, system, msgs, conv, user_id):
             except Exception:
                 args = {}
             result = tools.execute_tool(name, args, ctx)
-            # 记了笔记 → 本轮起把「记事本」放到上下文最后（2026-11-18 主人）
+            used_tools.append({"name": name, "args": args, "result": str(result)})
+            # 记了笔记 → 刷新一次上下文（顺序已固定，不再切 notes_last，2026-11-21）
             if ctx.pop("_notes_changed", False):
                 try:
-                    system = build_full_system(
-                        str(conv.get("user_id") or ""),
-                        str(conv.get("name") or ""),
-                        notes_last=True,
-                    )
-                    log("[ctx] 记了笔记，上下文顺序改为「笔记在最后」")
+                    if str(conv.get("kind") or "") in ("private", "group"):
+                        system = build_full_system(
+                            str(conv.get("user_id") or ""),
+                            str(conv.get("name") or ""),
+                            with_others=conv.get("kind") != "group",
+                            peer_id=str(conv.get("id") or conv.get("user_id") or ""),
+                            kind=str(conv.get("kind") or "private"),
+                        )
+                    else:
+                        system = tool_system()
+                    log("[ctx] 记了笔记，上下文已刷新")
                 except Exception as _e:
-                    log(f"[ctx] 重排失败：{_e}")
+                    log(f"[ctx] 刷新失败：{_e}")
             if result == "__skip__":
                 skipped = True
                 result = "已跳过"
             msgs.append({"role": "tool", "tool_call_id": c.get("id") or "", "text": str(result)})
             log(f"[tool] {name} args={args} → {str(result)[:60]}")
+        # read_feeds 看到了带图的说说 → 把配图附到下一轮给模型看（2026-12-15 主人）
+        _feed_imgs = ctx.pop("_feed_images", None)
+        if _feed_imgs:
+            _urls = []
+            _cap = []
+            for _it in _feed_imgs[:6]:
+                _us = [u for u in (_it.get("urls") or []) if isinstance(u, str) and u]
+                if not _us:
+                    continue
+                _start = len(_urls) + 1
+                _urls.extend(_us[:4])
+                _cap.append(
+                    Tips.hints.feed_image_item.format(
+                        nick=_it.get("nick"),
+                        text=_it.get("text") or "",
+                        n=len(_us),
+                        start=_start,
+                    )
+                )
+            if _urls:
+                msgs.append(
+                    {
+                        "role": "user",
+                        "text": Tips.hints.feed_images_caption(_cap),
+                        "images": _urls[:8],
+                    }
+                )
+                log(f"[feed] 附上 {len(_urls[:8])} 张说说配图")
         if skipped:
             return None
-    res = llm.chat_with_tools(system, msgs, tools.TOOLS)
+    res = llm.chat_with_tools(system, msgs, _tool_defs(conv))
     return (res.get("content") or None) if not res.get("error") else None
 
 
 def handle_sleep_ask(bot, payload):
-    """每天 23:45 问她今晚睡不睡、几点睡、几点醒（2026-11-19）。"""
+    """每天 23:45 让她自己定作息，但**不主动跟主人说**（2026-11-23 主人要求）。
+
+    她只需要用 set_sleep 定好自己的时间；主人要是问，她自己会说（可以查操作日志）。
+    """
     if in_sleep():
         return
     try:
-        system = build_system(now_text(), events=EVENTS)
-        prompt = (
-            "（快 23:50 了。你今晚睡不睡？什么时候睡？明天几点醒（最晚 7:00）？"
-            "用 set_sleep 定下来——不想睡就选熬穿。定完跟我说一句。）"
-        )
+        system = tool_system()
+        prompt = Tips.events.sleep_ask
         conv = {"kind": "private", "id": config.OWNER_UIN, "user_id": config.OWNER_UIN, "name": "主人"}
-        reply = agent_loop(bot, system, [{"role": "user", "text": prompt}], conv, config.OWNER_UIN)
-        if reply and str(reply) != "__skip__":
-            send_reply(bot, conv, reply, system=system)
-        system_events.add("作息询问", "23:45 问她今晚睡不睡")
+        # 只让她定作息，不把这句话发给主人（2026-11-23）
+        agent_loop(bot, system, [{"role": "user", "text": prompt}], conv, config.OWNER_UIN)
+        try:
+            import json as _j
+
+            plan = _j.load(open("sleep_plan.json", encoding="utf-8")) if __import__("os").path.exists("sleep_plan.json") else {}
+        except Exception:
+            plan = {}
+        # 作息是「她自己干的」，已经写进 actions（她能看到「你定了…」），
+        # 不再重复写系统记录，避免两个列表说同一件事（2026-12-03）
+        try:
+            actions.log_action(
+                "作息",
+                f"定了作息：{plan.get('sleep_at') or '?'} 睡 / {plan.get('wake_at') or '?'} 醒",
+            )
+        except Exception:
+            pass
+        log(f"[sleep_ask] 她定了作息：{plan.get('sleep_at')} - {plan.get('wake_at')}")
     except Exception as e:
         log(f"[sleep_ask] {e}")
 
 
+def news_loop(bot=None):
+    """每天 0:00 刷新新闻（2026-12-11）。"""
+    import news as _news
+
+    # 启动时先补一次（今天没抓就抓）
+    try:
+        if _news.stats().get("total", 0) == 0:
+            n = _news.refresh()
+            log(f"[news] 启动补抓 {n} 条")
+    except Exception as e:
+        log(f"[news] 启动抓取失败：{e}")
+
+    while True:
+        try:
+            from datetime import datetime, timedelta
+
+            now = datetime.now()
+            nxt = (now + timedelta(days=1)).replace(hour=0, minute=0, second=5, microsecond=0)
+            time.sleep(max(30, (nxt - now).total_seconds()))
+            n = _news.refresh()
+            log(f"[news] 0:00 刷新 {n} 条")
+        except Exception as e:
+            log(f"[news] 循环出错：{e}")
+            time.sleep(3600)
+
+
 def digest_loop(bot=None):
-    """每 6 小时把旧对话压成摘要（2026-11-21）。"""
+    """每 6 小时把旧对话压成摘要（2026-11-21；2026-12-01 睡眠时跳过）。"""
     first = True
     while True:
         if not first:
             time.sleep(6 * 3600)
         first = False
+        try:
+            from sleep import sleep_cycle
+
+            if sleep_cycle.sleeping():
+                log("[sleep] 睡眠中，跳过日摘要")
+                continue
+        except Exception:
+            pass
         try:
             made = 0
             for p_, j in memory.iter_people():
@@ -585,12 +747,8 @@ def handle_reminder_event(bot, payload):
     note = str(payload.get("note") or "").strip()
     if not note:
         return
-    system = build_system(now_text(), events=EVENTS)
-    prompt = (
-        f"（你之前给自己定了个闹钟：「{note}」。现在到点了。）\n"
-        "想做什么就调用工具（send_message 发消息、write_note 记事、search_web 搜索等）；"
-        "什么都不想做就调用 skip_reply。"
-    )
+    system = tool_system()
+    prompt = Tips.events.reminder(note)
     conv = {"kind": "none", "id": "reminder", "user_id": "", "target_qq": ""}
     msgs = [{"role": "user", "text": prompt}]
     reply = agent_loop(bot, system, msgs, conv, "")
@@ -667,9 +825,7 @@ def confirm_continue(system, last_text, context=None):
     ctx.append(
         {
             "role": "user",
-            "text": "（系统提示：上面是你刚说的话。看看整个对话，还想再补一句吗？"
-            "想补就直接写要补的那句话（别重复刚才的、别和前面矛盾）；不想补就只回 skip 这个词。"
-            "**不要输出任何尖括号标签**，不要解释。）",
+            "text": Tips.hints.confirm_continue,
         }
     )
     reply, err = chat(system, ctx, max_tokens=150)
@@ -858,7 +1014,8 @@ def resolve_qq_by_name(bot, name):
         if n in str(f.get("remark") or "").lower() or n in str(f.get("nickname") or "").lower():
             return str(f.get("user_id"))
     for p, j in memory.iter_people():
-        if n in str(j.get("name") or "").lower():
+        names = [str(j.get("name") or "")] + list(memory.remarks_of(j))
+        if any(n in x.lower() for x in names if x):
             return str(j.get("qq"))
     return None
 
@@ -904,6 +1061,22 @@ def extract_images(ev):
         if u in uniq and u not in su:
             su.append(u)
     return uniq, su
+
+
+def extract_records(ev):
+    """提取语音（CQ:record），返回 [(file, url)]（2026-11-22）。"""
+    import html as _html
+
+    out = []
+    raw = str(ev.get("raw_message") or "")
+    for m in re.finditer(r"\[CQ:record,([^\]]*)\]", raw):
+        data = {}
+        for kv in m.group(1).split(","):
+            if "=" in kv:
+                k, v = kv.split("=", 1)
+                data[k.strip()] = _html.unescape(v.strip())
+        out.append((data.get("file") or "", data.get("url") or ""))
+    return out
 
 
 def extract_files(ev):
@@ -959,56 +1132,124 @@ def extract_notes(text):
     return text, found
 
 
+def _iter_cq(text):
+    """扫描 CQ 码的位置（容忍 summary=[...] 里的嵌套方括号）。"""
+    t = str(text or "")
+    i = 0
+    while True:
+        j = t.find("[CQ:", i)
+        if j < 0:
+            break
+        depth = 0
+        k = j
+        while k < len(t):
+            if t[k] == "[":
+                depth += 1
+            elif t[k] == "]":
+                depth -= 1
+                if depth == 0:
+                    k += 1
+                    break
+            k += 1
+        yield j, k, t[j:k]
+        i = k
+
+
+def _parse_cq(code):
+    """把 [CQ:type,k=v,...] 拆成 (type, params)。"""
+    body = str(code or "")[4:-1]
+    parts = []
+    cur = []
+    depth = 0
+    for ch in body:
+        if ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth = max(0, depth - 1)
+        if ch == "," and depth == 0:
+            parts.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    parts.append("".join(cur))
+    ctype = parts[0].strip() if parts else ""
+    params = {}
+    for p in parts[1:]:
+        if "=" in p:
+            k, v = p.split("=", 1)
+            params[k.strip()] = v.strip()
+    return ctype, params
+
+
+def _cq_to_readable(raw):
+    """把 CQ 码转成她能看懂的话（图片/表情/语音/文件等）。"""
+    t = str(raw or "")
+    out = []
+    i = 0
+    for j, k, code in _iter_cq(t):
+        out.append(t[i:j])
+        ctype, params = _parse_cq(code)
+        if ctype == "image":
+            sm = str(params.get("summary") or "").strip("[] ")
+            if sm and sm not in ("动画表情", "图片"):
+                out.append(f"（图片：{sm}）")
+            elif str(params.get("sub_type") or "") == "1" or "表情" in sm:
+                out.append("（一张表情包/图片）")
+            else:
+                out.append("（一张图片）")
+        elif ctype == "face":
+            out.append("（一个表情）")
+        elif ctype == "record":
+            out.append("（一条语音）")
+        elif ctype == "file":
+            out.append("（一个文件）")
+        elif ctype == "at":
+            out.append("@" + str(params.get("qq") or ""))
+        # reply 和其它 CQ 码直接丢掉
+        i = k
+    out.append(t[i:])
+    return re.sub(r"\s+", " ", "".join(out)).strip()
+
+
 def extract_quote(bot, ev):
-    """QQ 的「回复某条消息」引用段（2026-11-08 主人要求）。
+    """QQ 的「回复某条消息」引用段（2026-11-08 主人要求；2026-12-15 修）。
 
-    引用段只有 message_id，用 get_msg 把被引用的原话查出来，
-    拼到消息前面，她就知道「这句是在回我哪句话」。
+    NapCat 的 message 是 CQ 字符串（不是数组），之前只查数组找不到引用段，
+    raw_message 里的 [CQ:reply,id=...] 原样留在了正文里。现在两种格式都认，
+    并用 get_msg 查出被引用的话；如果被引用的是图片/表情，转成能看懂的描述。
     """
-    for seg in ev.get("message") or []:
-        if not isinstance(seg, dict) or seg.get("type") != "reply":
-            continue
-        mid = (seg.get("data") or {}).get("id")
-        if not mid:
-            continue
+    mids = []
+    msg_obj = ev.get("message")
+    if isinstance(msg_obj, str):
+        for m in re.finditer(r"\[CQ:reply,id=([^,\]]+)\]", msg_obj):
+            if m.group(1):
+                mids.append(m.group(1))
+    else:
+        for seg in msg_obj or []:
+            if isinstance(seg, dict) and seg.get("type") == "reply":
+                mid = (seg.get("data") or {}).get("id")
+                if mid:
+                    mids.append(mid)
+    raw = str(ev.get("raw_message") or "")
+    for m in re.finditer(r"\[CQ:reply,id=([^,\]]+)\]", raw):
+        if m.group(1) and m.group(1) not in mids:
+            mids.append(m.group(1))
+
+    for mid in mids[:1]:
         try:
-            r = bot.call("get_msg", {"message_id": mid})
+            mid2 = int(mid) if str(mid).isdigit() else mid
+            r = bot.call("get_msg", {"message_id": mid2})
             data = (r or {}).get("data") or {}
-            text = data.get("raw_message") or ""
-            if not text and isinstance(data.get("message"), list):
-                text = "".join(
+            raw2 = str(data.get("raw_message") or "")
+            if not raw2 and isinstance(data.get("message"), list):
+                raw2 = "".join(
                     str((s.get("data") or {}).get("text") or "")
                     for s in data.get("message") or []
                     if isinstance(s, dict) and s.get("type") == "text"
                 )
-            text = str(text or "").strip()
-            if text:
-                return text[:200]
-        except Exception as e:
-            log(f"[quote] get_msg fail: {e}")
-    return ""
-    """QQ 的「回复某条消息」引用段（2026-11-08 主人要求）。
-
-    引用段只有 message_id，用 get_msg 把被引用的原话查出来，
-    拼到消息前面，她就知道「这句是在回我哪句话」。
-    """
-    for seg in ev.get("message") or []:
-        if not isinstance(seg, dict) or seg.get("type") != "reply":
-            continue
-        mid = (seg.get("data") or {}).get("id")
-        if not mid:
-            continue
-        try:
-            r = bot.call("get_msg", {"message_id": mid})
-            data = (r or {}).get("data") or {}
-            text = data.get("raw_message") or ""
-            if not text and isinstance(data.get("message"), list):
-                text = "".join(
-                    str((s.get("data") or {}).get("text") or "")
-                    for s in data.get("message") or []
-                    if isinstance(s, dict) and s.get("type") == "text"
-                )
-            text = str(text or "").strip()
+            if not raw2:
+                raw2 = str(data.get("message") or "")
+            text = _cq_to_readable(raw2)
             if text:
                 return text[:200]
         except Exception as e:
@@ -1078,11 +1319,38 @@ def handle_incoming(bot, ev):
             text = _html_mod.unescape(text)
     except Exception:
         pass
+    # 睡眠中：群消息不参与；私聊会把她吵醒（2026-12-01）
+    try:
+        from sleep import sleep_cycle
+
+        if sleep_cycle.sleeping():
+            if msg_type == "group":
+                log("[sleep] 睡眠中，忽略群消息")
+                return
+            _sender = ev.get("sender") or {}
+            _name = str(_sender.get("card") or _sender.get("nickname") or user_id)
+            _r = sleep_cycle.interrupt(by=_name, text=text[:40])
+            if _r.get("interrupted"):
+                log(f"[sleep] 被 {_name} 吵醒")
+                record_event(f"（你刚才在睡觉，被 {_name} 的消息吵醒了）")
+    except Exception as _e:
+        log(f"[sleep] 判断失败：{_e}")
+
     images, sticker_urls = extract_images(ev)
+    # 语音转文字（2026-11-22）
+    voice_texts = []
+    for _vf, _vu in extract_records(ev)[:2]:
+        _vt, _ve = voice.from_cq_file(_vf, _vu)
+        if _vt:
+            voice_texts.append(_vt)
+            log(f"[voice] 转写：{_vt[:40]}")
+        else:
+            log(f"[voice] 失败：{_ve}")
     # 收到图片立即下载缓存（2026-11-13：URL 会过期）
     if images:
         images = [cache_image(u) for u in images]
     # 引用回复：把被引用的原话拼进正文，她就知道在回哪句（2026-11-08）
+    text = re.sub(r"\[CQ:reply,id=[^\]]*\]", "", text).strip()
     quote = extract_quote(bot, ev)
     if quote:
         text = f"（他回复的是：「{quote}」）{text}"
@@ -1124,6 +1392,9 @@ def handle_incoming(bot, ev):
             # 忽略管家/机器人
             if user_id in ("2854196310", "10000", "1000000"):
                 return
+            # 进群/退群这类系统通知不存历史，免得她看到就打招呼（2026-11-21）
+            if any(k in text for k in ("加入了群聊", "加入群聊", "邀请", "退出了群聊", "移出了群聊")):
+                return
             # 主人在群里说话 → 打标，并且立即给她看（2026-11-21）
             is_owner = str(user_id) == str(config.OWNER_UIN)
             _who = f"【主人】{display}" if is_owner else display
@@ -1145,7 +1416,7 @@ def handle_incoming(bot, ev):
                     old_t.cancel()
                 t2 = threading.Timer(
                     GROUP_SCAN_EVERY,
-                    lambda: enqueue("group_watch", {"group_id": group_id, "live": False}),
+                    lambda: _gw_sleep_guard(group_id),
                 )
                 GROUP_WATCH[group_id] = t2
                 t2.start()
@@ -1164,6 +1435,8 @@ def handle_incoming(bot, ev):
             if _t:
                 _t.cancel()
         text = text.replace(f"[CQ:at,qq={config.SELF_ID}]", "").strip()
+    if voice_texts:
+        text = (text + "\n（对方发了语音，转写：" + "；".join(voice_texts) + "）").strip()
     if not text and not images:
         return
 
@@ -1208,27 +1481,10 @@ def handle_group_watch_event(bot, payload):
         who = "你" if m.get("role") == "assistant" else "群友"
         lines.append(f"- {who}：{str(m.get('text') or '')[:80]}")
     gdesc = getattr(config, "GROUP_INFO", {}).get(gid, "群聊")
-    if live:
-        tail = (
-            "\n\n你**正在跟这个群的人聊**，别人刚接了你的话。接着聊就行，一两句；"
-            "想收尾或者不想聊了，就 skip_reply——群里不吭声很正常，不用勉强。"
-        )
-    else:
-        tail = (
-            "\n\n你路过看了一眼群里在聊什么。想插一句就 send_group；"
-            "不想就 skip_reply——不吭声很正常。"
-        )
-    prompt = (
-        f"群「{gdesc}」（群号 {gid}）里最近在聊这些：\n"
-        + "\n".join(lines[-12:])
-        + "\n\n（带【主人】的是你主人说的，别当成普通群友。"
-        "「XX 加入群聊」这类系统通知不用你打招呼——群里本来就有人负责欢迎，"
-        "你别每次来新人都说一句，更别重复同一句。）"
-        + tail
-    )
-    system = build_system(now_text(), events=EVENTS)
+    prompt = Tips.events.group_watch(gdesc, gid, lines, live)
+    system = tool_system()
     msgs = [{"role": "user", "text": prompt}]
-    conv = {"kind": "none", "id": gid, "user_id": "", "name": ""}
+    conv = {"kind": "group", "id": gid, "user_id": "", "name": ""}
     try:
         reply = agent_loop(bot, system, msgs, conv, "")
     except Exception as e:
@@ -1264,17 +1520,8 @@ def handle_aftertalk_event(bot, payload):
         if not candidates:
             return
         pool = "\n".join(f"- {name}（QQ {qq}）" for qq, name in candidates[:8])
-        system = build_system(now_text(), events=EVENTS)
-        prompt = (
-            f"你刚跟「{with_name}」聊完。现在你有空，想做什么都行（也可以什么都不做）：\n"
-            "- post_qzone：发条说说\n"
-            "- write_note：写点笔记\n"
-            "- read_feeds：看看好友动态（看到有意思的可以 like_feed / comment_feed）\n"
-            "- send_message：找人聊两句（同一个 60 分钟内找过就别找了）\n"
-            "- skip_reply：什么都不做\n\n"
-            f"可以找的人：\n{pool}\n\n"
-            "选一个做，或者跳过。发消息有频率限制，别的活动随便。"
-        )
+        system = tool_system()
+        prompt = Tips.events.aftertalk(with_name, pool)
         conv = {"kind": "none", "id": "aftertalk", "user_id": "", "target_qq": with_user}
         msgs = [{"role": "user", "text": prompt}]
         reply = agent_loop(bot, system, msgs, conv, "")
@@ -1290,17 +1537,48 @@ def sep(title):
     return f"\n\n---------------- {title} ----------------\n"
 
 
-def build_full_system(user_id, display, with_others=True):
+def build_full_system(user_id, display, with_others=True, peer_id=None, kind="private"):
     """统一组装上下文（2026-11-21 已拆到 context.ContextBuilder，这里只做装配）。"""
     return ContextBuilder(
         user_id,
         display,
         with_others=with_others,
+        peer_id=peer_id or user_id,
+        kind=kind,
         letter_fn=load_letter,
         manual_fn=load_manual,
         persona_fn=lambda: build_system(now_text(), events=EVENTS),
         recall_fn=lambda text: auto_recall(user_id, text),
     ).build()
+
+
+def tool_system():
+    """终端/工具模式的上下文（2026-12-14：人设 + 详略记忆）。
+
+    规则：活跃用户（2 天内有来往）压缩 + 前 60 条详细；不活跃仅压缩；
+    群聊 压缩 + 前 100 条详细（群聊总量 ≤2500 token）。
+    """
+    system = build_system(now_text(), events=EVENTS)
+    try:
+        mem = memories.tool_context()
+        if mem:
+            system += "\n\n" + sep(Tips.sections.memory_tool_title) + mem
+    except Exception as e:
+        log(f"[mem] tool ctx fail: {e}")
+    return system
+
+
+def memories_loop(bot=None):
+    """详略记忆：后台把「已结束、还没压缩」的会话压掉（2026-12-14）。"""
+    time.sleep(20)
+    while True:
+        try:
+            n = memories.compress_all(batch=15)
+            if n:
+                log(f"[mem] 压缩了 {n} 轮会话")
+        except Exception as e:
+            log(f"[mem] 压缩出错：{e}")
+        time.sleep(120)
 
 
 def handle_message_event(bot, payload):
@@ -1325,8 +1603,14 @@ def handle_message_event(bot, payload):
         log("[sleep] 睡眠时段，这轮不回复")
         return
 
+    peer_id = group_id or user_id
+    _peer_kind = "group" if group_id else "private"
     system = build_full_system(
-        user_id, slot.get("display") or user_id, with_others=not group_id
+        user_id,
+        slot.get("display") or user_id,
+        with_others=not group_id,
+        peer_id=peer_id,
+        kind=_peer_kind,
     )
     # 群聊：选择性接话（2026-11-15）
     if group_id:
@@ -1339,11 +1623,16 @@ def handle_message_event(bot, payload):
             "说过一遍就够了；新人进群也不用每次都打招呼，群里本来就在聊，你不吭声也没事。"
         )
 
-    # 本对话最近 N 条上文（群聊用群历史 200 条，2026-11-15）
-    hist_qq = group_id if group_id else user_id
-    hist_n = 200 if group_id else config.CONTEXT_LIMIT
+    # 本对话详细上文（2026-12-14 详略记忆：群 200 条 ≤5000 token；私聊 100 条）
+    if group_id:
+        _comp, _detail = memories.split_display(
+            group_id, memories.GROUP_CHAT_DETAIL, memories.GROUP_CHAT_TOKEN_CAP
+        )
+    else:
+        _comp, _detail = memories.split_display(user_id, memories.PRIVATE_DETAIL)
+    _hist = [mm for _ss in _detail for mm in _ss]
     msgs = []
-    for m in memory.recent(hist_qq, hist_n):
+    for m in _hist:
         body = m.get("text") or ""
         imgs = [u for u in (m.get("images") or []) if str(u).startswith("cache:")]
         msgs.append(
@@ -1392,11 +1681,8 @@ def decide_friend_request(bot, ev):
     comment = ev.get("comment") or ""
     record_event(f"有人申请加你好友：QQ {qq}，附言「{comment}」")
     log(f"好友申请：{qq} {comment}")
-    system = build_system(now_text(), events=EVENTS)
-    prompt = (
-        f"有人申请加你好友：QQ {qq}，附言「{comment}」。\n"
-        "你想加吗？加就只回 <yes/>，不加就只回 <no/>。不要解释。"
-    )
+    system = tool_system()
+    prompt = Tips.events.friend_request(qq, comment)
     reply, err = chat(system, [{"role": "user", "content": prompt}], max_tokens=16)
     if reply and "<yes" in reply.lower():
         bot.set_friend_add_request(ev.get("flag"), True)
@@ -1431,19 +1717,25 @@ def handle_notice(bot, ev):
         )
         log(f"[recall] 对方撤回 {mid}，标记={marked}")
     elif ntype == "group_increase":
-        # 新人入群，打个招呼（2026-11-07）
+        # 新人入群：只记录，不再自动发欢迎语（2026-11-22 主人）
+        # 原来这里写死了一句「诶，来新人了？我是大肥鱼，随便坐。」，
+        # 每次有人进群都由代码直接 send_group —— 绕过所有去重/日志，
+        # 群里都在吐槽「今天第三遍了」。改由她自己决定要不要接话。
         gid = str(ev.get("group_id") or "")
         uid = str(ev.get("user_id") or "")
         if gid and uid and uid != config.SELF_ID:
-            bot.send_group(gid, "诶，来新人了？我是大肥鱼，随便坐。")
-            record_event(f"群里来了新人（QQ {uid}），你打了个招呼")
+            record_event(f"群里来了新人（QQ {uid}）")
 
 
 # ==================== 主动消息 ====================
 def proactive_loop(bot):
-    """定时投递「机会」事件（2026-11-08 重构：由主循环串行处理）。"""
+    """定时投递「机会」事件（2026-11-08 重构；2026-12-01 睡眠时暂停）。"""
+    from sleep import sleep_cycle
+
     while True:
         time.sleep(config.PROACTIVE_TICK_MINUTES * 60)
+        if sleep_cycle.sleeping():
+            continue  # 睡觉时不要机会
         if config.PROACTIVE_ENABLED:
             enqueue("opportunity")
 
@@ -1511,6 +1803,8 @@ def handle_opportunity_event(bot):
                 candidates.append((qq, j.get("name") or qq))
         pool = "\n".join(f"- {name}（QQ {qq}）" for qq, name in candidates[:8]) or "（暂时没人）"
         feed_lines = []
+        _seen_rows = []
+        _feed_imgs = []
         try:
             # 2026-11-15：拉「好友动态」（不是她自己的说说），她才有东西可赞/可评
             data = bot.get_qzone_feeds(8)
@@ -1519,9 +1813,34 @@ def handle_opportunity_event(bot):
 
                 _txt = _re.sub(r"<[^>]+>", " ", str(f.get("html") or ""))
                 _txt = _re.sub(r"\s+", " ", _txt).strip()[:60]
-                feed_lines.append(
+                _line = (
                     f"- {f.get('nickname') or f.get('uin')}（{f.get('uin')}）：{_txt}｜key={f.get('key')}"
                 )
+                _fid = str(f.get("tid") or "")
+                _seen_label = feed_seen.label(_fid) if _fid else ""
+                if _seen_label:
+                    _line += f"｜{_seen_label}"
+                if _fid:
+                    _seen_rows.append(
+                        {
+                            "tid": _fid,
+                            "uin": str(f.get("uin") or ""),
+                            "nick": str(f.get("nickname") or f.get("uin") or ""),
+                            "text": _txt[:80],
+                        }
+                    )
+                _urls = tools._feed_image_urls(f)
+                if _urls:
+                    _line += f"｜配图 {len(_urls)} 张（会一起给你看）"
+                    if len(_feed_imgs) < 4:
+                        _feed_imgs.append(
+                            {
+                                "nick": str(f.get("nickname") or f.get("uin") or ""),
+                                "text": _txt[:20],
+                                "urls": _urls[:4],
+                            }
+                        )
+                feed_lines.append(_line)
         except Exception as e:
             log(f"[qzone] 拉好友动态失败：{e}")
         try:
@@ -1530,6 +1849,17 @@ def handle_opportunity_event(bot):
                 tid = f.get("tid")
                 cnum = f.get("comment_num") or 0
                 line = f"- tid={tid}：{str(f.get('content') or '')[:60]}（评论 {cnum}）"
+                _seen_label = feed_seen.label(tid) if tid else ""
+                if _seen_label:
+                    line += f"｜{_seen_label}"
+                if tid:
+                    _seen_rows.append(
+                        {
+                            "tid": str(tid),
+                            "nick": str(f.get("name") or ""),
+                            "text": str(f.get("content") or "")[:80],
+                        }
+                    )
                 if cnum:
                     try:
                         d = bot.qzone_detail(tid)
@@ -1543,25 +1873,40 @@ def handle_opportunity_event(bot):
                 feed_lines.append(line)
         except Exception as e:
             log(f"[qzone] 拉动态失败：{e}")
+        if _seen_rows:
+            try:
+                feed_seen.mark_seen_many(_seen_rows)
+            except Exception:
+                pass
         feed_text = "\n".join(feed_lines) or "（空间里没有动态）"
-        system = build_system(now_text(), events=EVENTS)
-        prompt = (
-            f"现在是 {now_text()}。你有个空档，想做什么都行（也可以什么都不做）：\n"
-            "- write_note：给自己记点东西——你最近很少记了，想到什么就记一句，别攒着\n"
-            "- post_qzone：发条说说——想说什么就发，不用等谁批准\n"
-            "- read_feeds：看看好友动态（要赞要评先读一遍，知道人家发了什么再说）\n"
-            "- like_feed：给看过的、喜欢的动态点赞（用 read_feeds 给的 tid）\n"
-            "- comment_feed：给看过的动态写评论\n"
-            "- send_message：找人聊两句\n"
-            "- send_group：在群里说一句（群里人都在看，别频繁）\n"
-            "- set_qq_remark：改某个好友在 QQ 上的备注（真的会改）\n"
-            "- skip_reply：这次不想动（也完全没问题）\n\n"
-            f"# 你的空间动态\n{feed_text}\n\n# 可以找的人\n{pool}\n\n"
-            f"# 各聊天最近的上下文（找人前先看，别问刚问过的事）\n{active_context_snapshot()}"
-        )
+        system = tool_system()
+        prompt = Tips.events.opportunity(now_text(), pool, feed_text)
         conv = {"kind": "none", "id": "opportunity", "user_id": "",
             "target_qq": (candidates[0][0] if candidates else "")}
         msgs = [{"role": "user", "text": prompt}]
+        if _feed_imgs:
+            _urls = []
+            _caps = []
+            for _it in _feed_imgs[:4]:
+                _us = [u for u in (_it.get("urls") or []) if isinstance(u, str) and u]
+                if not _us:
+                    continue
+                _urls.extend(_us[:4])
+                _caps.append(
+                    Tips.hints.feed_image_item_compact.format(
+                        nick=_it.get("nick"),
+                        text=_it.get("text") or "",
+                        n=len(_us),
+                    )
+                )
+            if _urls:
+                msgs.append(
+                    {
+                        "role": "user",
+                        "text": Tips.hints.feed_opportunity_images_caption(_caps),
+                        "images": _urls[:8],
+                    }
+                )
         reply = agent_loop(bot, system, msgs, conv, "")
         used = any(m.get("role") == "tool" for m in msgs)
         if used:
@@ -1596,7 +1941,8 @@ def main():
     threading.Thread(target=worker_loop, args=(bot,), daemon=True).start()
     threading.Thread(target=proactive_loop, args=(bot,), daemon=True).start()
     schedule_sleep_ask()  # 每天 23:45 问睡不睡（2026-11-19）
-    threading.Thread(target=digest_loop, args=(bot,), daemon=True).start()  # 记忆压缩（2026-11-21）
+    threading.Thread(target=memories_loop, args=(bot,), daemon=True).start()  # 详略记忆压缩（2026-12-14）
+    threading.Thread(target=news_loop, args=(bot,), daemon=True).start()  # 每日新闻（2026-12-11）
     system_events.add("启动", "molly 启动")
 
     def on_event(ev):

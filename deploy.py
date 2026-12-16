@@ -38,7 +38,7 @@ UPLOAD_FILES = [
     "config.py", "memory.py", "llm.py", "onebot.py", "aliveness.py",
     "persona.py", "stickers.py", "notes.py", "search.py", "file_reader.py",
     "actions.py", "main.py", "tools.py", "health.py", "system_events.py",
-    "mom_chat.py", "digests.py", "short_notes.py", "context.py",
+    "mom_chat.py", "digests.py", "short_notes.py", "context.py", "tips.py", "memories.py", "promises.py", "qposts.py", "feed_seen.py", "cost.py", "news.py", "sleep.py", "state.py", "voice.py",
     "persona.md", "操作手册.md", "主人赠言.txt",
 ]
 UPLOAD_DIRS = ["people", "stickers"]

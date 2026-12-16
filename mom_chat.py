@@ -10,6 +10,8 @@ import json
 import os
 import time
 
+from tips import Tips
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 FILE = os.path.join(BASE_DIR, "mom_chat.jsonl")
 MAX_IN_CONTEXT = 40
@@ -61,10 +63,7 @@ def for_prompt(limit=MAX_IN_CONTEXT):
     items = load(limit)
     if not items:
         return ""
-    lines = [
-        "（这是你和「妈妈」的对话，永久保留，只有你们俩能看到。"
-        "想跟她说就用 talk_to_mom 写一句——她下次看到会回你。）"
-    ]
+    lines = [Tips.providers.mom_intro]
     for it in items:
         who = "妈妈" if it.get("who") == "mom" else "小肥鱼"
         lines.append(f"{who}：{it.get('text')}")

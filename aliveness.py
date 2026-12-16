@@ -97,17 +97,25 @@ def _load_sleep_plan():
 
 
 def in_sleep():
-    """优先用她自己定的时间（sleep_plan.json），没有才回退到默认。"""
-    plan = _load_sleep_plan()
-    if plan is not None:
-        if not plan.get("sleep"):
-            # 熬穿：今晚不睡
+    """现在是否在睡（2026-12-01 改用 sleep.SleepCycle）。"""
+    try:
+        from sleep import sleep_cycle
+
+        return sleep_cycle.sleeping()
+    except Exception:
+        # 兜底：读 sleep_plan.json
+        import json as _j
+        import os as _os
+        import time as _t
+
+        p_ = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "sleep_plan.json")
+        try:
+            with open(p_, encoding="utf-8") as f:
+                d = _j.load(f)
+            end = int(d.get("end") or 0)
+            return bool(d.get("sleep")) and end > _t.time()
+        except Exception:
             return False
-        sleep_at = str(plan.get("sleep_at") or "").strip()
-        wake_at = str(plan.get("wake_at") or "").strip()
-        if sleep_at and wake_at:
-            return _in_range(_now_hm(), sleep_at, wake_at)
-    return _in_range(_now_hm(), SLEEP_START, SLEEP_END)
 
 
 def in_school_time():

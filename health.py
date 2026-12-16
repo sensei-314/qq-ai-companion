@@ -3,11 +3,6 @@ health.py — 大肥鱼健康面板 v2（2026-11-13）
 
 手机访问：http://<你的地址>:8899/?token=<MOLLY_HEALTH_TOKEN>
 支持：?filter=all|error|msg|action&q=关键词
-
-token 从环境变量读，没设就拒绝启动：
-    export MOLLY_HEALTH_TOKEN=<长随机串>
-
-安全：只在局域网 / SSH 隧道 / 反向代理后面用，别直接暴露公网明文 HTTP。
 """
 
 import json
@@ -16,7 +11,7 @@ import re
 import subprocess
 import time
 from datetime import datetime
-from http.server import HTTPServer, BaseHTTPRequestHandler
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
 
 TOKEN = os.environ.get("MOLLY_HEALTH_TOKEN", "")
@@ -263,6 +258,127 @@ def page(filter_kind="all", q=""):
     def tc(k):
         return tool_counts.get(k, 0)
 
+    # 最近点赞（从 actions.jsonl 读，2026-11-22）
+    like_rows = []
+    try:
+        with open(os.path.join(BASE, "actions.jsonl"), encoding="utf-8") as _af:
+            for _ln in _af.readlines()[-300:]:
+                try:
+                    _d = json.loads(_ln)
+                except Exception:
+                    continue
+                if _d.get("kind") == "点赞":
+                    like_rows.append(str(_d.get("detail") or "")[:60])
+    except Exception:
+        pass
+    like_rows = like_rows[-3:][::-1]
+
+    # 新闻状态（2026-12-12）
+    news_read = 0
+    news_total = 0
+    try:
+        import news as _news
+
+        _ns = _news.stats()
+        news_read = int(_ns.get("read") or 0)
+        news_total = int(_ns.get("total") or 0)
+    except Exception:
+        pass
+
+    # 今天说说条数 / 额度（2026-12-05）
+    qz_today = 0
+    try:
+        import json as _json2
+
+        with open(os.path.join(BASE, "state.json"), encoding="utf-8") as _sf:
+            _st = _json2.load(_sf)
+        _today = time.strftime("%Y-%m-%d")
+        for _x in (_st.get("qzone_times") or []):
+            try:
+                _ts = float(_x) / 1000 if float(_x) > 1e11 else float(_x)
+                if time.strftime("%Y-%m-%d", time.localtime(_ts)) == _today:
+                    qz_today += 1
+            except Exception:
+                continue
+    except Exception:
+        qz_today = 0
+
+    # 花费（今天 / 累计；2026-12-05）
+    cost_txt = ""
+    try:
+        import cost as _cost
+
+        _t = _cost.today()
+        _all = _cost.total()
+        _tk = int(_t.get("in") or 0) + int(_t.get("out") or 0)
+        _base = float(_all.get("baseline") or 0)
+        _local = float(_all.get("local") or 0)
+        if _base:
+            _cum = f"｜累计 ¥{float(_all.get('total') or 0):.2f}（本地 {_local:.3f} + 起始 {_base:.2f}）"
+        else:
+            _cum = f"｜累计 ¥{float(_all.get('total') or 0):.3f}（本地记录：小肥鱼 + 压缩助手）"
+        cost_txt = (
+            f"今天 ¥{float(_t.get('cost') or 0):.3f}（{int(_t.get('calls') or 0)} 次 / {_tk} tokens）"
+            + _cum
+        )
+    except Exception:
+        cost_txt = ""
+
+    # 她最近说的话（从日志的 [opportunity]/[group_watch] 提取；2026-12-05）
+    speak_rows = []
+    try:
+        for _ln in lines:
+            _m = re.search(r"\[(opportunity|group_watch|aftertalk)\]\s*(?:她只说话没动作|她发言|她说了)[：:]\s*(.+)", _ln)
+            if _m:
+                _ts = _ln[1:15] if _ln.startswith("[") else ""
+                speak_rows.append((_ts, _m.group(2).strip()[:70]))
+    except Exception:
+        pass
+    speak_rows = speak_rows[-3:][::-1]
+
+
+    # 最近的作息记录（2026-12-02 主人要求：面板显示什么时候用了 set_sleep）
+    sleep_rows = []
+    try:
+        with open(os.path.join(BASE, "actions.jsonl"), encoding="utf-8") as _af:
+            for _ln in _af.readlines()[-500:]:
+                try:
+                    _d = json.loads(_ln)
+                except Exception:
+                    continue
+                if _d.get("kind") == "作息":
+                    _at = int(_d.get("at") or 0)
+                    _ts = time.strftime("%m-%d %H:%M", time.localtime(_at / 1000)) if _at else "?"
+                    sleep_rows.append((_ts, str(_d.get("detail") or "")[:80]))
+    except Exception:
+        pass
+    sleep_rows = sleep_rows[-5:][::-1]
+
+    # 当前睡眠周期（含具体时间段）
+    sleep_now = ""
+    try:
+        with open(os.path.join(BASE, "sleep_plan.json"), encoding="utf-8") as _sf:
+            _sp = json.load(_sf)
+        _st = int(_sp.get("start") or 0)
+        _en = int(_sp.get("end") or 0)
+        _inter = bool(_sp.get("interrupted"))
+        if _sp.get("sleep") and _st and _en:
+            _fmt = lambda x: time.strftime("%m-%d %H:%M", time.localtime(x))
+            _now = time.time()
+            if _inter:
+                sleep_now = f"被吵醒过（{_fmt(_st)} – {_fmt(_en)}，已中断）"
+            elif _st <= _now < _en:
+                sleep_now = f"正在睡：{_fmt(_st)} – {_fmt(_en)}"
+            elif _now < _st:
+                sleep_now = f"还没到睡觉时间（{_fmt(_st)} – {_fmt(_en)}）"
+            else:
+                sleep_now = f"已醒：{_fmt(_st)} – {_fmt(_en)}"
+        else:
+            sleep_now = "没在睡"
+    except Exception:
+        pass
+
+
     names = qq_names()
     entries = []
     counts_all = {}
@@ -316,6 +432,45 @@ def page(filter_kind="all", q=""):
         entries.append((ts, kind, body[:200]))
     # 最新在上（2026-11-15：全量，前端分页加载）
     entries = entries[::-1]
+    # 注入「看新闻」记录（2026-12-12 主人要求：操作栏能看到什么时候看了什么）
+    try:
+        with open(os.path.join(BASE, "actions.jsonl"), encoding="utf-8") as _af3:
+            for _ln3 in _af3.readlines()[-500:]:
+                try:
+                    _d3 = json.loads(_ln3)
+                except Exception:
+                    continue
+                if _d3.get("kind") != "看新闻":
+                    continue
+                _at3 = int(_d3.get("at") or 0)
+                if not _at3:
+                    continue
+                _ts3 = time.strftime("%m-%d %H:%M:%S", time.localtime(_at3 / 1000))
+                entries.append((_ts3, "action", "[看新闻] " + str(_d3.get("detail") or "")[:160]))
+    except Exception:
+        pass
+
+    # 注入「作息」记录（只取最近 3 条，按时间插到正确位置；2026-12-05 修刷新屏）
+    try:
+        _sleep_rows = []
+        with open(os.path.join(BASE, "actions.jsonl"), encoding="utf-8") as _af2:
+            for _ln2 in _af2.readlines()[-800:]:
+                try:
+                    _d2 = json.loads(_ln2)
+                except Exception:
+                    continue
+                if _d2.get("kind") != "作息":
+                    continue
+                _at2 = int(_d2.get("at") or 0)
+                if not _at2:
+                    continue
+                _ts2 = time.strftime("%m-%d %H:%M:%S", time.localtime(_at2 / 1000))
+                _sleep_rows.append((_ts2, "action", "[作息] " + str(_d2.get("detail") or "")[:80]))
+        for _row in _sleep_rows[-3:]:
+            entries.append(_row)
+        entries.sort(key=lambda x: x[0], reverse=True)  # 最新在前
+    except Exception:
+        pass
 
     counts = counts_all  # 统计用全量（不受当前标签影响）
 
@@ -399,11 +554,17 @@ button{{background:#89b4fa;border:none;color:#1e1e2e;border-radius:8px;padding:8
   <div class="kv">磁盘：<b>{disk_txt}</b></div>
   <div class="kv">容器：<b>{docker or '无'}</b></div>
   <div class="kv">容器内存：<b>{docker_mem}</b></div>
+  {("<div class='kv'>费用：<b>" + cost_txt + "</b></div>") if cost_txt else ""}
 </div>
 
 <div class="card">
   <div class="kv" style="margin-bottom:6px"><b>她今天做了什么</b>（{today}）</div>
-  <div class="kv">✍️ 笔记 {tc('write_note')}｜📌 短期备忘 {tc('write_short_note')}｜📝 说说 {tc('post_qzone')}｜👍 点赞 {tc('like_feed')}｜💭 评论 {tc('comment_feed')}｜👀 看动态 {tc('read_feeds')}｜💬 群消息 {tc('send_group')}｜✉️ 私聊 {tc('send_message')}｜😀 表情包 {tc('send_sticker')}｜⏭ 跳过 {tc('skip_reply')}</div>
+  <div class="kv">✍️ 笔记 {tc('write_note')}｜📌 短期备忘 {tc('write_short_note')}｜📝 说说 {tc('post_qzone')}（今日 {qz_today}/3）｜👍 点赞 {tc('like_feed')}｜💭 评论 {tc('comment_feed')}｜👀 看动态 {tc('read_feeds')}｜💬 群消息 {tc('send_group')}｜✉️ 私聊 {tc('send_message')}｜😀 表情包 {tc('send_sticker')}｜⏭ 跳过 {tc('skip_reply')}｜📰 新闻 {news_read}/{news_total}</div>
+  {("<div class='kv' style='margin-top:6px'>最近点赞：" + "；".join(like_rows) + "</div>") if like_rows else ""}
+  <div class="kv" style="margin-top:6px"><b>睡觉</b>：{sleep_now}</div>
+
+  {("<div class='kv' style='margin-top:6px'>最近说：" + "；".join(f"[{t}] {x}" for t, x in speak_rows) + "</div>") if speak_rows else ""}
+  {("<details style='margin-top:4px'><summary style='cursor:pointer;color:#8ab4f8'>作息记录（点开看时间段）</summary>" + "".join("<div class='kv'>" + t + " · " + d + "</div>" for t, d in sleep_rows) + "</details>") if sleep_rows else ""}
 </div>
 
 <h2>记录（{counts.get('error',0)} 异常 / {counts.get('conn',0)} 连接 / {counts.get('msg',0)} 消息）</h2>
@@ -450,6 +611,7 @@ window.addEventListener("touchmove", () => {{ if (__nearBottom()) __loadMore(); 
 
 
 class Handler(BaseHTTPRequestHandler):
+    timeout = 10  # 读超时，防止客户端挂住线程（2026-11-25）
     def log_message(self, fmt, *args):
         pass
 
@@ -475,7 +637,6 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     if not TOKEN:
-        raise SystemExit(
-            "MOLLY_HEALTH_TOKEN 没有设置。先 export 一个长随机串再用（别用示例值）。"
-        )
-    HTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+        raise SystemExit("MOLLY_HEALTH_TOKEN 没有设置。先 export 一个长随机串再用（别用示例值）。")
+    # 多线程：一个卡住的连接不会堵死全部（2026-11-25 面板开不开）
+    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

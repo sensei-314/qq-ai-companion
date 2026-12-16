@@ -1,8 +1,7 @@
 # qq-ai-companion
 
-一个**轻量**的、住在 QQ 里的自托管 AI 伙伴：人设、带日摘要的长期记忆、
-**模型真能调用的 24 个工具**、拟人节奏、**由她自己决定的作息**——
-全部装在一个 Python 进程里，没有 Electron。
+一个**轻量**的、住在 QQ 里的自托管 AI 伙伴：分层记忆、**模型真能调用的 28 个工具**、
+QQ 空间感知、语音输入、每日新闻、拟人节奏——全部装在一个 Python 进程里，没有 Electron。
 
 中文 · [English](README.md)
 
@@ -29,10 +28,10 @@
 | | |
 |---|---|
 | **轻** | 约 3500 行、单进程、几十 MB 内存 |
-| **真·工具调用** | 24 个工具（记事、搜索、说说、表情包、定时…）走 schema 校验，不用文本标签 |
+| **真·工具调用** | **28 个工具**（记事、承诺本、搜索、新闻、说说、表情包、定时…）走 schema 校验，不用文本标签 |
 | **不串台** | 事件队列 + 串行的 `think(event)` 主循环，上下文按会话组装 |
 | **分层记忆** | 每人原文 + **日摘要**（每 80–120 字/人/天）+ 长期记事本 + 5 天短期备忘；**原文一条不删** |
-| **上下文有边界** | `ContextBuilder` 拼 14 段，约 16k 字符（原来 32k，砍一半） |
+| **上下文有边界** | `ContextBuilder` 最多 24 段（有内容才出现），按需拼装 |
 | **拟人** | 反应延迟带长尾、打字速度、分条、逐条确认、被吵醒有起床气 |
 | **自己定作息** | 每晚问她几点睡几点醒，`set_sleep` 落盘，`in_sleep()` 照她的计划走 |
 | **群里的分寸** | @ 立即看到、主人说话打标、她发言后 10 分钟可连续聊、冷场 1.5 小时扫一次 |
@@ -52,7 +51,7 @@ NapCat（Docker，OneBot 11）      # 也可以用 SnowLuma 等任何 OneBot 11 
 Python 服务（systemd）
    ├─ 事件队列（message / opportunity / reminder / aftertalk / group_watch / sleep_ask）
    ├─ think(event) → agent_loop（最多 3 轮工具）→ send_reply
-   ├─ ContextBuilder：14 段，约 16k 字符
+   ├─ ContextBuilder：最多 24 段（动态）
    ├─ 记忆：people/*.json + digests.json + notes.json + short_notes.jsonl
    └─ DeepSeek API（你自己的 key）
 ```
@@ -65,8 +64,8 @@ Python 服务（systemd）
 | 文件 | 作用 |
 | --- | --- |
 | `main.py` | 事件循环、`think`、`agent_loop`、回复发送 |
-| `context.py` | `ContextBuilder`——拼 14 段上下文 |
-| `tools.py` | 24 个工具的 schema 与执行分支 |
+| `context.py` | `ContextBuilder`——拼最多 24 段上下文 |
+| `tools.py` | 28 个工具的 schema 与执行分支 |\n| `tips.py` | 提示词树——规则、工具说明、事件提示统一收在一处 |\n| `memories.py` | 详略双层记忆（原文保留） |\n| `promises.py` | 承诺本（答应了谁 / 什么事 / 期限） |\n| `news.py` · `voice.py` · `cost.py` | 每日新闻、语音转文字、API 费用统计 |
 | `llm.py` | DeepSeek 调用（`chat`、返回 `Ok/Err` 的 `chat_result`、`chat_with_tools`） |
 | `onebot.py` | OneBot HTTP 客户端（消息、空间、群、备注） |
 | `memory.py` / `digests.py` | 原文、日摘要 |
@@ -115,7 +114,7 @@ python main.py
 
 ## 文档
 
-- [`docs/HANDOVER.md`](docs/HANDOVER.md)——架构、数据文件、运维，以及**已经踩过的坑**
+- [`docs/HANDOVER-2026-12-16.md`](docs/HANDOVER-2026-12-16.md) — 最新交接（12-16）\n- [`docs/HANDOVER.md`](docs/HANDOVER.md) — 11-21 基线——架构、数据文件、运维，以及**已经踩过的坑**
   （编码、漏传模块、改上下文的正确姿势）。
 - [`docs/REPORT-2026-11.md`](docs/REPORT-2026-11.md)——一份工作报告：坏了什么、为什么、加了什么。
 

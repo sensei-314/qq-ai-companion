@@ -7,6 +7,7 @@ memory.py —— 记忆：每个人的历史 + 全局时间线（2026-11-14 干�
 import glob
 import json
 import os
+import re
 import time
 
 import config
@@ -23,8 +24,8 @@ def iter_people():
     self_id = str(getattr(config, "SELF_ID", "") or "")
     for p in sorted(glob.glob(os.path.join(PEOPLE_DIR, "QQ*.json"))):
         fn = os.path.basename(p)
-        if not fn.startswith("QQ"):
-            continue
+        if not re.fullmatch(r"QQ\d+\.json", fn):
+            continue  # 排除 QQ<qq>.略.json（详略记忆的概括文件，2026-12-14）
         try:
             with open(p, "r", encoding="utf-8") as f:
                 j = json.load(f)
@@ -43,6 +44,43 @@ def find_person(qq):
         if str(j.get("qq")) == qq:
             return p, j
     return None, None
+
+
+def remarks_of(j):
+    """她给这个人起的所有备注（list）。兼容旧的单 remark 字段。"""
+    out = []
+    if not isinstance(j, dict):
+        return out
+    raw = j.get("remarks")
+    if isinstance(raw, (list, tuple)):
+        for x in raw:
+            s = str(x or "").strip()
+            if s and s not in out:
+                out.append(s)
+    old = str(j.get("remark") or "").strip()
+    if old:
+        for s in re.split(r"[、,，]", old):
+            s = s.strip()
+            if s and s not in out:
+                out.append(s)
+    return out
+
+
+def set_remarks(j, remarks):
+    """写入多个备注；同步旧的 remark 字段（用「、」连起来）。"""
+    out = []
+    for x in remarks or []:
+        for s in re.split(r"[、,，]", str(x or "")):
+            s = s.strip()
+            if s and s not in out:
+                out.append(s)
+    j["remarks"] = out
+    j["remark"] = "、".join(out)
+    try:
+        j["updatedAt"] = int(time.time() * 1000)
+    except Exception:
+        pass
+    return out
 
 
 def ensure_person(qq, name=""):
@@ -64,6 +102,7 @@ def ensure_person(qq, name=""):
         "name": str(name or "").strip() or qq,
         "qq": qq,
         "remark": "",
+        "remarks": [],
         "updatedAt": 0,
         "messages": [],
     }
@@ -112,7 +151,8 @@ def append(qq, role, text, images=None, message_id=None):
             json.dump(data, f, ensure_ascii=False, indent=1)
     except Exception as e:
         print(f"[memory] save fail: {e}")
-    append_global(role, data.get("name") or qq, qq, text, msg["at"], images)
+    # 2026-12-15：_global.json 是同一批消息的第二份副本（没人读），停止写入省空间；
+    # 世界线按「详略记忆」的 people/QQ*.json 为准。
 
 
 def mark_recalled(message_id):
@@ -211,8 +251,8 @@ def all_recent(exclude_qq, per_person=None, total=None):
         active = now - last <= 3 * 86400
         n = per_person or (OTHER_SESSION_ACTIVE if active else OTHER_SESSION_IDLE)
         name = j.get("name") or qq
-        remark = str(j.get("remark") or "").strip() or "none"
-        lines.append(f"【{name}（QQ {qq}，你叫她：{remark}）{'最近聊过' if active else '很久没聊'}】")
+        remark = "、".join(remarks_of(j)) or "none"
+        lines.append(f"【{name}（QQ {qq}，备注/别名：{remark}）{'最近聊过' if active else '很久没聊'}】")
         for m in msgs[-n:]:
             t = time.strftime("%Y-%m-%d %H:%M", time.localtime((m.get("at") or 0) / 1000))
             who = "你" if m.get("role") == "assistant" else "对方"

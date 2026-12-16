@@ -3,7 +3,7 @@ config.example.py —— 所有可调参数集中在这。
 
 用法：
     cp config.example.py config.py     # 然后填上你自己的值
-    export DEEPSEEK_API_KEY=your-key-here     # key 更推荐放环境变量
+    export DEEPSEEK_API_KEY=your-key-here
 """
 
 import os
@@ -13,7 +13,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # ==================== 身份 ====================
 SELF_ID = ""                    # 机器人自己的 QQ 号
 OWNER_UIN = ""                  # 主人（最高权限）的 QQ 号
-MAIN_USER_QQ = ""               # 主用户（可选）
+MAIN_USER_QQ = ""     # 主用户（户山）
 
 # ==================== 模型 ====================
 API_KEY = os.environ.get("DEEPSEEK_API_KEY", "")
@@ -22,10 +22,14 @@ MODEL = "deepseek-flash"
 THINKING = False                # 2026-11-07 主人：关思考省 token（理解力降一点，聊天够用）
 MAX_TOKENS = 2048
 
+# 压缩记忆专用 key（2026-12-14 主人给：帮助压缩的 ds 单独用另一个 key）
+COMPRESS_API_KEY = os.environ.get("MOLLY_COMPRESS_API_KEY", "")
+COMPRESS_MODEL = "deepseek-flash"
+
 # ==================== OneBot ====================
 # 默认是本地（3002/3004 + 本地 token）；部署到服务器时用环境变量覆盖
-ONEBOT_HTTP = os.environ.get("MOLLY_ONEBOT_HTTP", "http://127.0.0.1:3000/")
-ONEBOT_WS = os.environ.get("MOLLY_ONEBOT_WS", "ws://127.0.0.1:3001/?access_token=")
+ONEBOT_HTTP = os.environ.get("MOLLY_ONEBOT_HTTP", "http://127.0.0.1:3002/")
+ONEBOT_WS = os.environ.get("MOLLY_ONEBOT_WS", "ws://127.0.0.1:3004/?access_token=")
 ONEBOT_TOKEN = os.environ.get("MOLLY_ONEBOT_TOKEN", "")
 ONEBOT_HTTP_TOKEN = os.environ.get("MOLLY_ONEBOT_HTTP_TOKEN", "")
 
@@ -35,7 +39,7 @@ CONTEXT_LIMIT = 200             # 本对话最近多少条上文（2026-11-15 �
 OTHER_SESSION_RECENT = 50       # 兼容旧名（未用）
 OTHER_SESSION_ACTIVE = 100      # 3 天内聊过的人：每人最近条数（150 → 100，2026-11-15 省 token）
 OTHER_SESSION_IDLE = 50         # 3 天前聊过的人：每人最近条数（2026-11-15）
-GROUP_IDS = []                  # 她所在的群，示例：["123456789"]
+GROUP_IDS = []                  # 她所在的群，示例：["123456789"]  # 她所在的群（2026-11-15）
 GROUP_INFO = {}                 # 群号 → 一句说明（可选）
 SNAPSHOT_GROUP = 100            # 机会事件里群历史的条数
 SNAPSHOT_ACTIVE = 150           # 机会事件里活跃用户的条数
@@ -95,7 +99,10 @@ STICKER_MAX_MB = 3
 STICKERS_TOTAL_MAX_MB = 500   # 表情包库总量上限（2026-11-08 防撑爆：超了删最旧的）
 
 # ffmpeg（视频/动图抽帧；Windows 本地和服务器路径不同，用环境变量覆盖）
-FFMPEG = os.environ.get("MOLLY_FFMPEG", "ffmpeg")   # 指向 ffmpeg 可执行文件
+FFMPEG = os.environ.get(
+    "MOLLY_FFMPEG",
+    r"D:/Molly/ffmpeg/ffmpeg-master-latest-win64-gpl/bin/ffmpeg.exe",
+)
 VIDEO_MAX_SECONDS = 60
 VIDEO_FRAMES = 6
 VIDEO_COLUMNS = 3

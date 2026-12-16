@@ -123,9 +123,15 @@ class OneBot:
             params["abstime"] = int(abstime)
         return self.call("unlike_qzone", params)
 
-    def comment_qzone(self, tid, content, parent_comment_id=None):
-        """给动态写评论/回复评论（2026-11-14：回复要 parent_comment_id）。"""
+    def comment_qzone(self, tid, content, parent_comment_id=None, target_uin=None):
+        """给动态写评论/回复评论（2026-11-14；2026-12-15 补 target_uin）。
+
+        NapCat 的 comment_qzone 要把 target_uin 传成动态所属 QQ，
+        不传会默认成自己（于是评论发不到对方动态下）。
+        """
         params = {"tid": str(tid), "content": str(content)}
+        if target_uin:
+            params["target_uin"] = str(target_uin)
         if parent_comment_id:
             params["parent_comment_id"] = str(parent_comment_id)
         return self.call("comment_qzone", params)

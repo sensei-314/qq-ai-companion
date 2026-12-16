@@ -6,56 +6,21 @@
 可变依赖（赠言/手册/人设/回忆）通过回调注入，避免和 main 循环引用。
 """
 
+import os
 import actions
 import config
-import digests
 import memory
 import mom_chat
 import notes
+import promises
+import qposts
 import short_notes
 import system_events
+from tips import Tips
 
 
 def sep(title):
     return f"\n\n---------------- {title} ----------------\n"
-
-
-RULES = (
-    "1. 只接他最后说的那句话，别翻旧话题；\n"
-    "2. 一两句就够，最多两条气泡；\n"
-    "3. 像真人发 QQ，短、随口；\n"
-    "4. 他只发「...」「哦」就随口接一句；\n"
-    "5. 不许编时间（「这么晚才来找我」）；\n"
-    "6. 要记东西就调用 write_note（只嘴上说没用）；\n"
-    "7. 想延时做事就调用 set_timer；\n"
-    "8. **不懂、拿不准就调用 search_web 查**，别瞎编；想翻自己的操作调用 search_actions；\n"
-    "9. **别人问「你知道 xx 吗 / 这是谁 / 这是啥」，而你没把握时，先 search_web 查一下再回答**——"
-    "别张口就说「不认识」「没听过」（很多名字、角色、作品你查一下就知道）；\n"
-    "10. **答应了别人的事（特别是「还要问主人/回头做」这种），立刻 write_note 记下来**——"
-    "不然换个会话你就忘了，人家会失望的；\n"
-    "11. **主人（或任何人）让你做一个操作（改备注、发消息、记事、定闹钟），必须真的调用对应工具**，"
-    "不能只嘴上说「改了」「发了」——说了没调，等于没做；\n"
-    "12. **说「记一下」「写进本子」「记着」的当下就立刻调用 write_note**，不要说「下轮再记」——"
-    "下轮可能就没了（停服、断线）；\n"
-    "13. **想发表情包就调用工具**：先 list_stickers 看有哪些，再 send_sticker 选一张发；"
-    "不要输出 <PIC> 这类占位符；\n"
-    "14. **记东西分两种**：答应别人的事、约定、要办的 → write_short_note（短期备忘，5 天后自动消失）；"
-    "心情、感受、对自己的认识 → write_note（长期记事本）。"
-    "短期备忘是「这几天要记得办」的，长期记事本才是「我是谁」。"
-)
-
-TOOLS = (
-    "write_note 记事（私有）｜search_web 联网查｜send_message 给别人发消息｜"
-    "set_timer 定闹钟｜recall_msg 撤回自己刚发的｜"
-    "search_history 翻聊天记录（忘了跟谁聊过什么、答应过谁什么，就用它查——keyword 填对方名字或 QQ 号）｜"
-    "search_actions 查自己的操作｜like_feed / comment_feed / post_qzone 空间操作｜"
-    "set_qq_remark 改对方的 QQ 好友备注（真的会改）｜set_remark 改你对 TA 的称呼｜"
-    "read_feeds 看好友动态｜read_guilds 看频道｜"
-    "list_stickers 看表情包库｜send_sticker 发表情包（query 填描述或文件名）｜"
-    "talk_to_mom 跟妈妈说句话（存进固定记录）｜skip_reply 这轮不想回。\n"
-    "（没人跟你说话、你自己有空档的时候，可以自己写笔记、发说说、给动态点赞——想干就干，不用等谁批准。\n"
-    "但**有人正在跟你闲聊时**，就好好聊天，别一句话一个工具——工具是手，不是嘴。）"
-)
 
 
 class ContextBuilder:
@@ -67,6 +32,8 @@ class ContextBuilder:
         display,
         with_others=True,
         *,
+        peer_id=None,
+        kind="private",
         letter_fn=None,
         manual_fn=None,
         persona_fn=None,
@@ -75,6 +42,8 @@ class ContextBuilder:
         self.user_id = str(user_id)
         self.display = display or self.user_id
         self.with_others = with_others
+        self.peer_id = str(peer_id or user_id)
+        self.kind = kind or "private"
         self._letter_fn = letter_fn
         self._manual_fn = manual_fn
         self._persona_fn = persona_fn
@@ -84,6 +53,40 @@ class ContextBuilder:
     # ---------- 构建 ----------
 
     def build(self):
+        # 最顶部的时间锚：她看错时间太多次了（2026-12-12）
+        try:
+            from datetime import datetime as _dt
+
+            _n = _dt.now()
+            _h = _n.hour
+            if _h < 5:
+                _p = "凌晨"
+            elif _h < 8:
+                _p = "清晨"
+            elif _h < 11:
+                _p = "上午"
+            elif _h < 13:
+                _p = "中午"
+            elif _h < 17:
+                _p = "下午"
+            elif _h < 19:
+                _p = "傍晚"
+            else:
+                _p = "晚上"
+            _h12 = _h % 12 or 12
+            self._add(
+                Tips.basic.time_anchor_title,
+                Tips.basic.time_anchor.format(
+                    month=_n.month,
+                    day=_n.day,
+                    period=_p,
+                    h12=_h12,
+                    minute=_n.minute,
+                    h24=_h,
+                ),
+            )
+        except Exception:
+            pass
         self._identity()
         self._who()
         self._letter()
@@ -91,13 +94,18 @@ class ContextBuilder:
         self._manual()
         self._rules()
         self._tools()
+        self._stickers()
         self._actions()
         self._system_events()
-        self._digests()
+        self._mem_summaries()
         self._mom()
         self._others()
         self._notes()
         self._recall()
+        self._news()
+        self._today_material()
+        self._sleep()
+        self._now()
         return "\n".join(self.parts)
 
     def _add(self, title, body):
@@ -107,93 +115,276 @@ class ContextBuilder:
 
     def _identity(self):
         self._add(
-            "你现在在哪",
-            "你现在在 **QQ 里跟人聊天**，不是在终端。终端是你后台用的手："
-            "记事/搜索/翻记录/定闹钟都用工具（write_note/search_web/search_history/set_timer 等），"
-            "代码会替你做，结果只回给你自己看。\n"
-            "**别把终端里的东西（搜索结果原文、命令、标签）当话说给对方听**——"
-            "用你自己的话讲给他，像在 QQ 上随口聊天。",
+            Tips.basic.identity_title,
+            Tips.basic.identity,
         )
 
     def _who(self):
         try:
             _p, _j = memory.find_person(self.user_id)
-            _remark = str((_j or {}).get("remark") or "").strip() or "none"
+            _name = str((_j or {}).get("name") or self.display or self.user_id).strip()
+            _remark = "、".join(memory.remarks_of(_j)) or "none"
         except Exception:
+            _name = str(self.display or self.user_id)
             _remark = "none"
+        _alias_txt = "" if _remark == "none" else f"；备注/别名：{_remark}（只用来认人，不是当面称呼）"
 
         if self.user_id == str(config.OWNER_UIN):
-            who = (
-                f"（现在跟你说的是你主人 QQ {config.OWNER_UIN}，昵称「{self.display}」，"
-                f"你叫她：{_remark}——名字很长带符号，但就是他本人，别当陌生人。）"
+            who = Tips.basic.who_owner.format(
+                owner=config.OWNER_UIN, display=self.display, alias_txt=_alias_txt
             )
         elif config.MAIN_USER_QQ and self.user_id == str(config.MAIN_USER_QQ):
-            who = (
-                f"（现在跟你说的是户山香顺澄 QQ {config.MAIN_USER_QQ}，昵称「{self.display}」，"
-                f"你叫她：{_remark}。）"
+            who = Tips.basic.who_main.format(
+                main_qq=config.MAIN_USER_QQ,
+                display=self.display,
+                name=_name,
+                alias_txt=_alias_txt,
             )
         else:
-            who = f"（现在跟你说的是 QQ {self.user_id}，昵称「{self.display}」，你叫他：{_remark}。）"
-        self._add("现在是谁在说话", who)
+            who = Tips.basic.who_other.format(
+                user_id=self.user_id,
+                display=self.display,
+                name=_name,
+                alias_txt=_alias_txt,
+            )
+        self._add(Tips.basic.who_title, who)
+        self._add(
+            Tips.basic.time_how_title,
+            Tips.basic.time_how,
+        )
 
     def _letter(self):
         if not self._letter_fn:
             return
         letter = self._letter_fn()
         if letter:
-            self._add("主人赠言", letter)
+            self._add(Tips.sections.letter_title, letter)
 
     def _persona(self):
         if self._persona_fn:
-            self._add("你的人设", self._persona_fn())
+            self._add(Tips.sections.persona_title, self._persona_fn())
 
     def _manual(self):
         if not self._manual_fn:
             return
         manual = self._manual_fn()
         if manual:
-            self._add("操作手册", manual)
+            self._add(Tips.sections.manual_title, manual)
 
     def _rules(self):
-        self._add("回复要求（很重要）", RULES)
+        self._add(Tips.rules.title, Tips.rules.numbered())
 
     def _tools(self):
-        self._add("你的工具（都由你自己决定用不用）", TOOLS)
+        self._add(Tips.tools.title, Tips.tools.summary)
+
+    def _stickers(self):
+        """表情包清单：编号 + 描述 + 她的备注（2026-11-21）。"""
+        import stickers
+
+        t = stickers.list_for_prompt()
+        if t:
+            self._add(Tips.sections.stickers_title, t)
 
     def _actions(self):
         self._add(
-            "你最近在终端做过的事（带时间）",
-            actions.for_prompt() + "\n（想查更早的操作：调用 search_actions 工具）",
+            Tips.sections.actions_title,
+            actions.for_prompt() + Tips.sections.actions_hint,
         )
 
     def _system_events(self):
-        self._add("系统记录（只读）", system_events.for_prompt())
+        self._add(Tips.sections.system_events_title, system_events.for_prompt())
+        # 她的实际睡眠记录（2026-12-13 主人要求）
+        try:
+            import json as _json
+            import time as _time
 
-    def _digests(self):
-        dg = digests.for_prompt(self.user_id)
-        if dg:
-            self._add("更早的回忆（压缩，原文还留着）", dg)
+            sp = {}
+            try:
+                with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "sleep_plan.json"), encoding="utf-8") as _f:
+                    sp = _json.load(_f) or {}
+            except Exception:
+                sp = {}
+            if not sp.get("sleep_at") and not sp.get("wake_at"):
+                return
+            _now = _time.time()
+            _start = float(sp.get("start") or 0)
+            _end = float(sp.get("end") or 0)
+            _fs = _time.strftime("%m-%d %H:%M", _time.localtime(_start)) if _start else "?"
+            _fe = _time.strftime("%m-%d %H:%M", _time.localtime(_end)) if _end else "?"
+            if _start <= _now < _end:
+                txt = f"你现在正在睡（{_fs} 开始，预计 {_fe} 醒）"
+            elif _now >= _end and _end:
+                txt = f"你上次睡：{_fs} 开始，{_fe} 醒（已醒）"
+            else:
+                txt = f"你的作息：{sp.get('sleep_at') or '?'} 睡，{sp.get('wake_at') or '?'} 醒"
+            self._add(Tips.sections.sleep_actual_title, txt)
+        except Exception:
+            pass
+
+    def _mem_summaries(self):
+        """压缩过的较早对话（2026-12-14 新记忆：每轮会话的概括，原文还留着）。"""
+        try:
+            import memories
+        except Exception:
+            return
+        try:
+            if self.kind == "group":
+                txt = memories.summary_text(
+                    self.peer_id,
+                    memories.GROUP_CHAT_DETAIL,
+                    token_cap=memories.GROUP_CHAT_TOKEN_CAP,
+                )
+                title = Tips.sections.mem_summary_title_group
+            else:
+                txt = memories.summary_text(
+                    self.peer_id, memories.PRIVATE_DETAIL
+                )
+                title = Tips.sections.mem_summary_title_private.format(display=self.display)
+            if txt:
+                self._add(
+                    title,
+                    txt + Tips.sections.mem_summary_hint,
+                )
+        except Exception:
+            pass
 
     def _mom(self):
         mom = mom_chat.for_prompt()
         if mom:
-            self._add("和妈妈的对话（永久保留）", mom)
+            self._add(Tips.sections.mom_title, mom)
 
     def _others(self):
         if not self.with_others:
             return
-        others = memory.all_recent(self.user_id, per_person=8)
+        try:
+            import memories
+
+            others = memories.others_context(self.user_id)
+        except Exception as e:
+            print(f"[ctx] others fail: {e}")
+            others = ""
         if others:
             self._add(
-                "别人那边最近在说什么（是别人，不是现在这个人）",
-                others + "\n（这些是别人跟你的聊天，别把别人的话安到这个人头上。）",
+                Tips.sections.others_title,
+                others + Tips.sections.others_hint,
             )
 
     def _notes(self):
         sn = short_notes.for_prompt()
         if sn:
-            self._add("短期备忘（5 天有效）", sn)
-        self._add("记事本（长期）", notes.for_prompt())
+            self._add(Tips.sections.short_notes_title, sn)
+        self._add(Tips.sections.promises_title, promises.for_prompt())
+        self._add(Tips.sections.notes_title, notes.for_prompt())
+        qp = qposts.for_prompt()
+        if qp:
+            self._add(Tips.sections.qzone_posts_title, qp + Tips.sections.qzone_posts_hint)
+
+    def _today_material(self):
+        """今天别人说过的话（给她当话题素材，2026-12-04）。"""
+        try:
+            from datetime import datetime
+
+            import memory
+
+            today = datetime.now().strftime("%Y-%m-%d")
+            rows = []
+            import memories as _memories
+
+            for p_, j in memory.iter_people():
+                _qq = str(j.get("qq") or "")
+                if _memories.is_group(_qq):
+                    continue  # 群聊不加入上下文（2026-12-14 主人：她想找可以自己查）
+                name = str(j.get("name") or j.get("qq") or "")
+                for m in (j.get("messages") or [])[-60:]:
+                    if m.get("role") != "user":
+                        continue
+                    if not str(m.get("time") or "").startswith(today):
+                        continue
+                    t = str(m.get("text") or "").strip()
+                    if not t or t.startswith("[CQ:"):
+                        continue
+                    rows.append((str(m.get("time") or ""), name, t[:60]))
+            rows.sort()
+            rows = rows[-12:]
+            if rows:
+                txt = "\n".join(f"- [{ts[11:16]}] {n}：{t}" for ts, n, t in rows)
+                self._add(Tips.sections.today_material_title, txt)
+        except Exception:
+            pass
+
+    def _news(self):
+        """今天她看过的新闻（2026-12-11）。"""
+        try:
+            import news
+
+            t = news.for_prompt()
+            if t:
+                self._add(Tips.sections.news_title, t)
+        except Exception:
+            pass
+
+    def _sleep(self):
+        """睡眠状态（2026-12-01）。"""
+        try:
+            from sleep import sleep_cycle
+
+            t = sleep_cycle.text_for_prompt()
+            if t:
+                self._add(Tips.sections.sleep_title, t)
+        except Exception:
+            pass
+
+    def _now(self):
+        """最下面的当前时间：年月日、星期、时段、时分秒（2026-11-21 主人要求）。"""
+        from datetime import datetime
+
+        now = datetime.now()
+        weekdays = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]
+        wd = weekdays[now.weekday()]
+        h = now.hour
+        # 23 点算「晚上」，不算「深夜」（2026-12-08：她 23 点就催人睡觉，太早了）
+        if h < 5:
+            period = "凌晨"
+        elif h < 8:
+            period = "清晨"
+        elif h < 11:
+            period = "上午"
+        elif h < 13:
+            period = "中午"
+        elif h < 17:
+            period = "下午"
+        elif h < 19:
+            period = "傍晚"
+        else:
+            period = "晚上"
+
+        # 今天还剩多久
+        left_min = (24 * 60) - (h * 60 + now.minute)
+        left_txt = f"{left_min // 60} 小时 {left_min % 60} 分钟" if left_min >= 60 else f"{left_min} 分钟"
+
+        # 12 小时制 + 时段，括号里给 24 小时制（2026-12-09：
+        # 之前写「下午 14 点」自相矛盾，她看糊涂了，把下午两点看成晚上十一点）
+        h12 = now.hour % 12 or 12
+        self._add(
+            Tips.basic.now_title,
+            Tips.basic.now.format(
+                year=now.year,
+                month=now.month,
+                day=now.day,
+                weekday=wd,
+                period=period,
+                h12=h12,
+                minute=now.minute,
+                second=now.second,
+                h24=now.hour,
+                left_txt=left_txt,
+            ),
+        )
+        self._add(
+            Tips.basic.now_about_title,
+            Tips.basic.now_about,
+        )
+
 
     def _recall(self):
         if not self._recall_fn:
@@ -202,6 +393,6 @@ class ContextBuilder:
             recent = " ".join(str(m.get("text") or "") for m in memory.recent(self.user_id, 2))
             recalled = self._recall_fn(recent)
             if recalled:
-                self._add("你翻到的记录", recalled)
+                self._add(Tips.sections.recall_title, recalled)
         except Exception as e:
             print(f"[recall] auto fail: {e}")

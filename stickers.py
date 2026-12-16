@@ -19,6 +19,7 @@ import time
 import requests
 
 from config import BASE_DIR
+from tips import Tips
 
 STICKERS_DIR = os.path.join(BASE_DIR, "stickers")
 INDEX_FILE = os.path.join(STICKERS_DIR, "index.json")
@@ -29,11 +30,19 @@ def ensure_dir():
     os.makedirs(STICKERS_DIR, exist_ok=True)
 
 
+def _ensure_idx(idx):
+    """给每张图分配稳定编号（按文件名排序，2026-11-21）。"""
+    files = sorted(k for k in idx.keys())
+    for i, f in enumerate(files, 1):
+        idx[f]["idx"] = i
+    return idx
+
+
 def load_index():
     ensure_dir()
     try:
         with open(INDEX_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
+            return _ensure_idx(json.load(f))
     except Exception:
         return {}
 
@@ -132,7 +141,7 @@ def learn(url, from_name=""):
         return None
 
 
-def describe(fname, desc="", use=""):
+def describe(fname, desc="", use="", note=""):
     """她给某张图写描述/用途。"""
     idx = load_index()
     if fname not in idx:
@@ -141,8 +150,23 @@ def describe(fname, desc="", use=""):
         idx[fname]["desc"] = str(desc)[:60]
     if use:
         idx[fname]["use"] = str(use)[:60]
+    if note:
+        idx[fname]["note"] = str(note)[:100]
     save_index(idx)
     return True
+
+
+def by_index(n):
+    """按编号取一张（返回 (file, item) 或 (None, None)）。"""
+    idx = load_index()
+    try:
+        n = int(n)
+    except Exception:
+        return None, None
+    for f, m in idx.items():
+        if int(m.get("idx") or 0) == n:
+            return f, m
+    return None, None
 
 
 def find(query=""):
@@ -166,15 +190,21 @@ def find(query=""):
     return path if os.path.exists(path) else None
 
 
-def list_for_prompt():
-    """给 system prompt 的表情包提示（2026-11-08 主人：只给一句，不列全）。"""
+def list_for_prompt(limit=20):
+    """给上下文的表情包清单：最近的 limit 张（编号 + 描述 + 备注，2026-11-21）。"""
     idx = load_index()
     if not idx:
-        return "（表情包库还是空的）"
-    return (
-        f"（库里有 {len(idx)} 张表情包。想发就用 <sticker>描述或用途</sticker> 点单；"
-        "想给某张图补描述/用途，用 <sticker-note file=\"文件名\">描述|用途</sticker-note>）"
-    )
+        return Tips.providers.stickers_empty
+    all_rows = sorted(idx.values(), key=lambda m: int(m.get("idx") or 0))
+    rows = all_rows[:limit]
+    lines = [Tips.providers.stickers_head.format(count=len(rows))]
+    for m in rows:
+        desc = str(m.get("desc_auto") or m.get("desc") or "").strip() or Tips.providers.stickers_missing_desc
+        note = str(m.get("note") or "").strip()
+        lines.append(f"{m.get('idx')}. {desc}" + (f"｜我的备注：{note}" if note else "｜我的备注：无"))
+    if len(idx) > len(rows):
+        lines.append(Tips.providers.stickers_more.format(n=len(idx) - len(rows)))
+    return "\n".join(lines)
 
 
 def count():

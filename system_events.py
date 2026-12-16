@@ -8,6 +8,8 @@ import json
 import os
 import time
 
+from tips import Tips
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 FILE = os.path.join(BASE_DIR, "system_events.jsonl")
 MAX_LINES = 300
@@ -85,7 +87,7 @@ def for_prompt(n=12):
     """给她看的系统记录（只读，不可篡改）。"""
     items = recent(n)
     if not items:
-        return "（还没有系统记录）"
+        return Tips.providers.system_events_empty
     lines = []
     for it in items:
         t = it.get("time") or time.strftime(
@@ -94,4 +96,4 @@ def for_prompt(n=12):
         kind = it.get("kind") or ""
         detail = it.get("detail") or ""
         lines.append(f"- [{t}] {kind}" + (f"：{detail}" if detail else ""))
-    return "（系统自动记录，你只能看不能改）\n" + "\n".join(lines)
+    return Tips.providers.system_events_head + "\n".join(lines)

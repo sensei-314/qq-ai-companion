@@ -30,10 +30,10 @@ Same result, a fraction of the weight.
 | | |
 |---|---|
 | **Light** | ~3.5k lines, one process, tens of MB RAM |
-| **Real tool calling** | 24 tools (notes, search, Qzone, stickers, timers, …) — schema-validated calls, not text tags |
+| **Real tool calling** | **28 tools** (notes, promises, search, news, Qzone, stickers, timers, …) — schema-validated calls, not text tags |
 | **No cross-talk** | Event queue + one serial `think(event)` loop; context is assembled per conversation |
 | **Layered memory** | Per-person transcripts + **daily digests** (80–120 chars/person/day) + long-term notes + 5-day short notes; originals are never deleted |
-| **Bounded context** | `ContextBuilder` assembles 14 sections, ~16k chars (half of what it used to be) |
+| **Bounded context** | `ContextBuilder` assembles up to 24 sections (only the parts with data appear) |
 | **Human pacing** | Reply delay with long tails, typing speed, bubble splitting, per-bubble confirmation, grumpy-when-woken |
 | **Self-chosen sleep** | She is asked every night when to sleep/wake; `set_sleep` writes the plan and `in_sleep()` follows it |
 | **Group manners** | @-mentions seen immediately, owner's messages tagged, continuous conversation for 10 min after she speaks, 1.5 h cold-start scan |
@@ -53,7 +53,7 @@ NapCat (Docker, OneBot 11)      # or any OneBot 11 implementation (e.g. SnowLuma
 Python service (systemd)
    ├─ event queue (message / opportunity / reminder / aftertalk / group_watch / sleep_ask)
    ├─ think(event) → agent_loop (max 3 tool rounds) → send_reply
-   ├─ ContextBuilder: 14 sections, ~16k chars
+   ├─ ContextBuilder: up to 24 sections (dynamic)
    ├─ memory: people/*.json + digests.json + notes.json + short_notes.jsonl
    └─ DeepSeek API (your own key)
 ```
@@ -67,7 +67,7 @@ assembled from that conversation only, so personas do not bleed between chats.
 | --- | --- |
 | `main.py` | event loop, `think`, `agent_loop`, reply sending |
 | `context.py` | `ContextBuilder` — assembles the 14 context sections |
-| `tools.py` | the 24 tool schemas + their execution branches |
+| `tools.py` | the 28 tool schemas + their execution branches |\n| `tips.py` | the prompt tree — rules, tool descriptions, event prompts in one place |\n| `memories.py` | detail + summary memory (full transcripts kept) |\n| `promises.py` | the promises book (who / what / deadline) |\n| `news.py` · `voice.py` · `cost.py` | daily news, speech-to-text, API cost tracking |
 | `llm.py` | DeepSeek calls (`chat`, `chat_result` returning `Ok/Err`, `chat_with_tools`) |
 | `onebot.py` | OneBot HTTP client (messages, Qzone, groups, remarks) |
 | `memory.py` / `digests.py` | transcripts, daily digests |

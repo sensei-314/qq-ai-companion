@@ -39,6 +39,12 @@ def search_deepseek(query, count=5):
             timeout=15,
         )
         if r.status_code == 200:
+            try:
+                from cost import record_search as _sr
+
+                _sr(1)
+            except Exception:
+                pass
             return _fmt(query, (r.json() or {}).get("results") or [])
     except Exception as e:
         print(f"[search] deepseek fail: {e}")

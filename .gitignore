@@ -202,3 +202,12 @@ actions.jsonl
 chat_only.jsonl
 short_notes.jsonl
 mom_chat.jsonl
+
+ # ===== 运行时状态（2026-12-16 新增）=====
+state.json
+promises.json
+qzone_posts.json
+daily_news.json
+costs.json
+costs_old_flat.json
+feed_seen.json

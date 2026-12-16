@@ -11,6 +11,7 @@ import os
 import time
 
 from config import BASE_DIR
+from tips import Tips
 
 NOTES_FILE = os.path.join(BASE_DIR, "notes.json")
 MAX_NOTES = 500
@@ -81,12 +82,37 @@ def for_prompt():
     """给 system prompt 的记事本内容（2026-11-18 主人：最新在前，旧的放后面并标明是她自己写的）。"""
     items = load().get("notes", [])
     if not items:
-        return "（记事本还是空的）"
+        return Tips.providers.notes_empty
     items = items[-40:][::-1]  # 倒序：最新的在最前
+
+    # 主题去重：同一个主题最多展示 2 条（2026-12-03）
+    # 否则她上下文里全是「水柱/样子/喊饿」，会照着自己模仿、反复写同样的东西
+    def _theme(t):
+        if "水柱" in t:
+            return "水柱"
+        if "蓝头发" in t or "三视图" in t or "立绘" in t or "圣诞装" in t:
+            return "样子"
+        if "喊饿" in t or "饿了" in t or "白饭" in t:
+            return "喊饿"
+        if "主人" in t and ("不叫" in t or "只叫" in t or "称呼" in t or ("洋洋" in t and "叫" in t)):
+            return "称呼约定"
+        return None
+
+    picked = []
+    seen = {}
+    for n in items:
+        th = _theme(str(n.get("text") or ""))
+        if th:
+            if seen.get(th, 0) >= 2:
+                continue
+            seen[th] = seen.get(th, 0) + 1
+        picked.append(n)
+    items = picked
+
     lines = []
     for idx, n in enumerate(items):
-        t = time.strftime("%Y-%m-%d %H:%M", time.localtime((n.get("at") or 0) / 1000))
+        t = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime((n.get("at") or 0) / 1000))
         cat = f"【{n['cat']}】" if n.get("cat") else ""
         lines.append(f"- [{t}] {cat}{n.get('text') or ''}")
-    head = "（这些是你自己以前写的，是你独特的记忆——最新的在最上面）"
+    head = Tips.providers.notes_head
     return head + "\n" + "\n".join(lines)
