@@ -30,7 +30,7 @@ QQ 空间感知、语音输入、每日新闻、拟人节奏——全部装在�
 | **轻** | 约 3500 行、单进程、几十 MB 内存 |
 | **真·工具调用** | **28 个工具**（记事、承诺本、搜索、新闻、说说、表情包、定时…）走 schema 校验，不用文本标签 |
 | **不串台** | 事件队列 + 串行的 `think(event)` 主循环，上下文按会话组装 |
-| **分层记忆** | 每人原文 + **日摘要**（每 80–120 字/人/天）+ 长期记事本 + 5 天短期备忘；**原文一条不删** |
+| **分层记忆** | 每人原文（一条不删）+ **按会话轮次的第一人称摘要** + 长期记事本 + 5 天短期备忘；`search_history` 可翻回任意一轮——[详见](docs/HANDOVER-COMPRESSED-MEMORY.md) |
 | **上下文有边界** | `ContextBuilder` 最多 24 段（有内容才出现），按需拼装 |
 | **拟人** | 反应延迟带长尾、打字速度、分条、逐条确认、被吵醒有起床气 |
 | **自己定作息** | 每晚问她几点睡几点醒，`set_sleep` 落盘，`in_sleep()` 照她的计划走 |
@@ -52,7 +52,7 @@ Python 服务（systemd）
    ├─ 事件队列（message / opportunity / reminder / aftertalk / group_watch / sleep_ask）
    ├─ think(event) → agent_loop（最多 3 轮工具）→ send_reply
    ├─ ContextBuilder：最多 24 段（动态）
-   ├─ 记忆：people/*.json + digests.json + notes.json + short_notes.jsonl
+   ├─ 记忆：people/*.json + people/*.略.json（按轮摘要）+ notes.json + short_notes.jsonl
    └─ DeepSeek API（你自己的 key）
 ```
 
@@ -65,10 +65,14 @@ Python 服务（systemd）
 | --- | --- |
 | `main.py` | 事件循环、`think`、`agent_loop`、回复发送 |
 | `context.py` | `ContextBuilder`——拼最多 24 段上下文 |
-| `tools.py` | 28 个工具的 schema 与执行分支 |\n| `tips.py` | 提示词树——规则、工具说明、事件提示统一收在一处 |\n| `memories.py` | 详略双层记忆（原文保留） |\n| `promises.py` | 承诺本（答应了谁 / 什么事 / 期限） |\n| `news.py` · `voice.py` · `cost.py` | 每日新闻、语音转文字、API 费用统计 |
+| `tools.py` | 28 个工具的 schema 与执行分支 |
+| `tips.py` | 提示词树——规则、工具说明、事件提示统一收在一处 |
+| `memories.py` | 详略双层记忆（原文保留） |
+| `promises.py` | 承诺本（答应了谁 / 什么事 / 期限） |
+| `news.py` · `voice.py` · `cost.py` | 每日新闻、语音转文字、API 费用统计 |
 | `llm.py` | DeepSeek 调用（`chat`、返回 `Ok/Err` 的 `chat_result`、`chat_with_tools`） |
 | `onebot.py` | OneBot HTTP 客户端（消息、空间、群、备注） |
-| `memory.py` / `digests.py` | 原文、日摘要 |
+| `memory.py` / `memories.py` | 原文、按轮压缩的记忆（`digests.py` 已停用） |
 | `notes.py` / `short_notes.py` | 长期记事本、5 天短期备忘 |
 | `mom_chat.py` / `mom_talk.py` | 「妈妈」信道（固定、永久保留的一段对话） |
 | `system_events.py` | 只读系统记录（48 小时） |
@@ -116,6 +120,7 @@ python main.py
 
 - [docs/HANDOVER-2026-12-16.md](docs/HANDOVER-2026-12-16.md) — 最新交接（12-16）
 - [CHANGELOG.md](CHANGELOG.md) — 按日期记的更新摘要
+- [docs/HANDOVER-COMPRESSED-MEMORY.md](docs/HANDOVER-COMPRESSED-MEMORY.md) — 压缩记忆（详略记忆）
 - [docs/HANDOVER.md](docs/HANDOVER.md) — 11-21 基线——架构、数据文件、运维，以及**已经踩过的坑**
   （编码、漏传模块、改上下文的正确姿势）。
 - [`docs/REPORT-2026-11.md`](docs/REPORT-2026-11.md)——一份工作报告：坏了什么、为什么、加了什么。
