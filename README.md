@@ -1,8 +1,9 @@
 # qq-ai-companion
 
-A **lightweight** self-hosted AI companion living inside QQ: persona, long-term
-memory with daily digests, 24 tools the model can actually call, human pacing,
-and a self-chosen sleep schedule — in one Python process, no Electron.
+A **lightweight** self-hosted AI companion living inside QQ: layered memory
+(detail + per-session summaries), **28 tools** the model can actually call,
+Qzone awareness, voice input, daily news, and human pacing — in one Python
+process, no Electron.
 
 [中文说明](README.zh-CN.md) · English
 
@@ -29,14 +30,14 @@ Same result, a fraction of the weight.
 
 | | |
 |---|---|
-| **Light** | ~3.5k lines, one process, tens of MB RAM |
+| **Light** | ~9k lines of Python, one process, tens of MB RAM |
 | **Real tool calling** | **28 tools** (notes, promises, search, news, Qzone, stickers, timers, …) — schema-validated calls, not text tags |
 | **No cross-talk** | Event queue + one serial `think(event)` loop; context is assembled per conversation |
 | **Layered memory** | Per-person transcripts (never deleted) + **per-session first-person summaries** + long-term notes + 5-day short notes; `search_history` can reopen any session — [details](docs/HANDOVER-COMPRESSED-MEMORY.md) |
 | **Bounded context** | `ContextBuilder` assembles up to 24 sections (only the parts with data appear) |
 | **Human pacing** | Reply delay with long tails, typing speed, bubble splitting, per-bubble confirmation, grumpy-when-woken |
 | **Self-chosen sleep** | She is asked every night when to sleep/wake; `set_sleep` writes the plan and `in_sleep()` follows it |
-| **Group manners** | @-mentions seen immediately, owner's messages tagged, continuous conversation for 10 min after she speaks, 1.5 h cold-start scan |
+| **Group manners** | @-mentions seen immediately, owner's messages tagged, continuous conversation for 5 min after she speaks, 1.5 h cold-start scan |
 | **Multimodal** | Images, GIFs, videos (ffmpeg frame grid), docx / pdf / xlsx / pptx / text reading, sticker learning |
 | **Refusal** | She can call `skip_reply` and stay silent — autonomy includes the right to say nothing |
 | **Ops included** | systemd, watchdog with WS heartbeat, whole-directory backups, health panel, deploy script with an upload self-check |
@@ -74,7 +75,7 @@ assembled from that conversation only, so personas do not bleed between chats.
 | `news.py` · `voice.py` · `cost.py` | daily news, speech-to-text, API cost tracking |
 | `llm.py` | DeepSeek calls (`chat`, `chat_result` returning `Ok/Err`, `chat_with_tools`) |
 | `onebot.py` | OneBot HTTP client (messages, Qzone, groups, remarks) |
-| `memory.py` / `memories.py` | transcripts, per-session compressed memory (`digests.py` is legacy) |
+| `memory.py` | transcripts (`people/QQ<qq>.json`); `digests.py` is legacy |
 | `notes.py` / `short_notes.py` | long-term notebook, 5-day short notes |
 | `mom_chat.py` / `mom_talk.py` | the "mom" channel (a fixed, permanent conversation) |
 | `system_events.py` | read-only system log (48 h) |
@@ -89,6 +90,7 @@ assembled from that conversation only, so personas do not bleed between chats.
   is what this project runs on (Docker); SnowLuma works too
 - `ffmpeg` — video/GIF frame extraction
 - A DeepSeek API key
+- *(optional, voice input)* `vosk` + the Chinese small model — voice-to-text is off by default
 
 ```bash
 pip install -r requirements.txt
@@ -152,7 +154,7 @@ whole directory.
 - [`rezult`](https://github.com/mutableMappingSequence/rezult) — Rust-style
   `Result` / `Option` for Python, by
   [MutableMappingSequence](https://github.com/mutableMappingSequence).
-  Used in `llm.chat_result()` (three call sites: daily digest, murmur, mom channel).
+  Used in `llm.chat_result()` (murmur and mom channel; the old daily digest is legacy).
 ## License
 
 MIT

@@ -6,3 +6,6 @@ pypdf>=4.0
 openpyxl>=3.1
 python-pptx>=1.0
 rezult>=0.2.1
+
+# optional: voice-to-text (pip install vosk, then put the Chinese small model in the model dir)
+# vosk>=0.3.45

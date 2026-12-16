@@ -34,7 +34,7 @@ QQ 空间感知、语音输入、每日新闻、拟人节奏——全部装在�
 | **上下文有边界** | `ContextBuilder` 最多 24 段（有内容才出现），按需拼装 |
 | **拟人** | 反应延迟带长尾、打字速度、分条、逐条确认、被吵醒有起床气 |
 | **自己定作息** | 每晚问她几点睡几点醒，`set_sleep` 落盘，`in_sleep()` 照她的计划走 |
-| **群里的分寸** | @ 立即看到、主人说话打标、她发言后 10 分钟可连续聊、冷场 1.5 小时扫一次 |
+| **群里的分寸** | @ 立即看到、主人说话打标、她发言后 5 分钟可连续聊、冷场 1.5 小时扫一次 |
 | **多模态** | 图片、动图、视频（ffmpeg 抽帧拼图）、docx/pdf/xlsx/pptx/文本、表情包偷学 |
 | **会拒绝** | 可以调用 `skip_reply` 保持沉默——自主权里包含"不说话"的权利 |
 | **运维齐了** | systemd、带 WS 心跳的看门狗、整目录备份、健康面板、带上传自检的部署脚本 |
@@ -72,7 +72,7 @@ Python 服务（systemd）
 | `news.py` · `voice.py` · `cost.py` | 每日新闻、语音转文字、API 费用统计 |
 | `llm.py` | DeepSeek 调用（`chat`、返回 `Ok/Err` 的 `chat_result`、`chat_with_tools`） |
 | `onebot.py` | OneBot HTTP 客户端（消息、空间、群、备注） |
-| `memory.py` / `memories.py` | 原文、按轮压缩的记忆（`digests.py` 已停用） |
+| `memory.py` | 原文（`people/QQ<qq>.json`）；`digests.py` 已停用 |
 | `notes.py` / `short_notes.py` | 长期记事本、5 天短期备忘 |
 | `mom_chat.py` / `mom_talk.py` | 「妈妈」信道（固定、永久保留的一段对话） |
 | `system_events.py` | 只读系统记录（48 小时） |
@@ -87,6 +87,7 @@ Python 服务（systemd）
   [NapCat](https://github.com/NapNeko/NapCatQQ)（Docker）上；SnowLuma 也可以
 - `ffmpeg`——视频 / 动图抽帧
 - 一个 DeepSeek API key
+- *（可选，语音输入）* `vosk` + 中文小模型——语音转文字默认关闭，装了才会用
 
 ```bash
 pip install -r requirements.txt
@@ -145,7 +146,7 @@ python main.py
 - [`rezult`](https://github.com/mutableMappingSequence/rezult) —— 给 Python 带来
   Rust 风格的 `Result` / `Option`，作者
   [MutableMappingSequence](https://github.com/mutableMappingSequence)。
-  用在 `llm.chat_result()`（日摘要、呢喃、妈妈信道三处）。
+  用在 `llm.chat_result()`（呢喃、妈妈信道；旧的日摘要已停用）。
 ## 许可证
 
 MIT
