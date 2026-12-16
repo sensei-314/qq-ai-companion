@@ -117,6 +117,8 @@ whole directory.
 
 ## Docs
 
+- [`CHANGELOG.md`](CHANGELOG.md) — dated summaries of what changed
+- [`docs/HANDOVER-2026-12-16.md`](docs/HANDOVER-2026-12-16.md) — latest handover (12-16)
 - [`docs/HANDOVER.md`](docs/HANDOVER.md) — architecture, data files, ops, and the
   pitfalls already paid for (encoding, deploy gaps, context changes).
 - [`docs/REPORT-2026-11.md`](docs/REPORT-2026-11.md) — a work report: what broke,

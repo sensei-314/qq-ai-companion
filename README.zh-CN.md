@@ -114,7 +114,9 @@ python main.py
 
 ## 文档
 
-- [`docs/HANDOVER-2026-12-16.md`](docs/HANDOVER-2026-12-16.md) — 最新交接（12-16）\n- [`docs/HANDOVER.md`](docs/HANDOVER.md) — 11-21 基线——架构、数据文件、运维，以及**已经踩过的坑**
+- [docs/HANDOVER-2026-12-16.md](docs/HANDOVER-2026-12-16.md) — 最新交接（12-16）
+- [CHANGELOG.md](CHANGELOG.md) — 按日期记的更新摘要
+- [docs/HANDOVER.md](docs/HANDOVER.md) — 11-21 基线——架构、数据文件、运维，以及**已经踩过的坑**
   （编码、漏传模块、改上下文的正确姿势）。
 - [`docs/REPORT-2026-11.md`](docs/REPORT-2026-11.md)——一份工作报告：坏了什么、为什么、加了什么。
 
